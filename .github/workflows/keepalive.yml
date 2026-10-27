@@ -1,19 +1,18 @@
 name: Supabase keepalive
 
-# A Free-plan project is paused after roughly a week with no requests. Nothing else reaches this
-# project on a schedule: the monitor job is gated behind MONITOR_ENABLED and the website only
-# calls Supabase while somebody is using it.
+# Keep database health independent of Apify credits and flight-monitor schedules.
+# Low activity can pause Free projects; this reduces that risk, not a service guarantee.
 on:
   workflow_dispatch:
   schedule:
-    # Every third day, off the hour. GitHub drops scheduled runs under load, so the gap is set so
-    # that two consecutive misses still land inside the pause window.
+    # Four database queries per day, off the hour (02:43, 08:43, 14:43, 20:43 Taipei).
+    # GitHub can delay/drop runs; this frequency leaves room for missed executions.
     #
     # This job has a failure mode of its own: a public repository's scheduled workflows are turned
-    # off after 60 days with no repository activity, and the project is paused soon after. GitHub
-    # warns by mail first and the Actions page re-enables it. An off-repo cron hitting the same
+    # off after 60 days with no repository activity. The Actions page re-enables it.
+    # An off-repo scheduler hitting the same
     # endpoint with the same publishable key is the alternative for longer quiet spells.
-    - cron: '43 5 */3 * *'
+    - cron: '43 */6 * * *'
 
 permissions:
   contents: read
@@ -32,15 +31,15 @@ jobs:
       # repository variable to override it after a key rotation.
       SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_KDZRikLvyzWj6-TTFrleOQ_gHR0pjXk' }}
     steps:
-      # Needs src/db/keepalive.sql to have been applied once in the SQL editor. A failure here is
-      # worth seeing: it means the project is already paused, or unreachable, or the key is stale.
-      - name: Call heartbeat()
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # No dependency installation, browser, SMTP credentials or service-role key required.
+      - name: Verify database heartbeat
+        run: node scripts/supabase-heartbeat.mjs
+      - name: Explain a failed check
+        if: failure()
         run: |
-          curl --fail-with-body --silent --show-error --max-time 30 \
-            --retry 3 --retry-delay 15 --retry-all-errors \
-            -X POST "$SUPABASE_URL/rest/v1/rpc/heartbeat" \
-            -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
-            -H "Authorization: Bearer $SUPABASE_PUBLISHABLE_KEY" \
-            -H 'Content-Type: application/json' \
-            -d '{}'
-          echo
+          echo '::error::Database heartbeat was not confirmed. Check the previous step for the cause; a failure alone does not prove the project is paused.'
+          echo 'Check Supabase project status, apply src/db/keepalive.sql if the RPC is missing, and verify the URL/publishable key. Apify flight-check health must be checked separately.' >> "$GITHUB_STEP_SUMMARY"

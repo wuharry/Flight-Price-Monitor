@@ -15,7 +15,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "node dist/src/index.js",
     "monitor": "node dist/src/index.js --run-once",
-    "test": "pnpm build && node --test dist/tests/*.test.js && node scripts/test-cloud-check-ui.mjs",
+    "test": "pnpm build && node --test dist/tests/*.test.js tests/keepalive.test.mjs && node scripts/test-cloud-check-ui.mjs",
     "test:ui-logic": "node scripts/test-cloud-check-ui.mjs",
     "test:browser": "tsx scripts/test-browser.ts",
     "test:user-flow": "node scripts/test-user-flow.mjs",

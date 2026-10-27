@@ -35,9 +35,10 @@ pnpm monitor
 
 1. 建立 Supabase 專案，在 SQL Editor 執行 [schema.sql](../src/db/schema.sql)。可重跑，既有資料會保留。新版不會使用舊版缺少 search_key 的模擬歷史。
 2. 修改 [seed.sql](../src/db/seed.sql) 的日期、人數、目標後執行，或直接在 watch_rules 新增資料。seed 可重跑，不會重複新增相同 ID。
-3. 取得專案 URL 與 **service role key**。此 key 只放伺服器端 Secret，不能放前端，也不能改用 anon key。
-4. 在 Resend 驗證自己的寄件網域，建立 API key，決定收件信箱。
-5. 正式環境設定以下變數：
+3. 執行 [keepalive.sql](../src/db/keepalive.sql)，建立 `heartbeat()`。它只回傳資料庫時間，讓公開金鑰有一個不需讀取業務資料的健康檢查對象。免費方案可能因一週內資料庫活動過低暫停；詳見下方「免費方案的暫停」。
+4. 取得專案 URL 與 **service role key**。此 key 只放伺服器端 Secret，不能放前端，也不能改用 anon key。
+5. 在 Resend 驗證自己的寄件網域，建立 API key，決定收件信箱。
+6. 正式環境設定以下變數：
 
 | 變數 | 值 |
 |---|---|
@@ -52,6 +53,20 @@ pnpm monitor
 | BROWSER_HEADLESS | false（Linux 搭配 xvfb-run） |
 
 監控價格為全部成人的直飛 tigerLight 含稅合計，**未含付款手續費、加購行李、餐點與選位**。target_price 必須填全部旅客合計。修改日期或人數會自動隔離舊價格；新增不同旅程通常直接新增一列更方便。
+
+### 免費方案的暫停
+
+Supabase Free 依一週內的資料庫活動量判斷是否暫停，並非「七天內有一次 HTTP 請求就保證安全」。官方說明通常每天幾次使用者資料庫請求足夠，但沒有承諾固定的心跳門檻。暫停後需在 Dashboard 手動 Resume；目前可在暫停後一年內透過平台還原。見 [Supabase Project Pausing](https://supabase.com/docs/guides/platform/free-project-pausing)。
+
+[keepalive.yml](../.github/workflows/keepalive.yml) 每六小時呼叫一次 `heartbeat()`（台北時間 02:43、08:43、14:43、20:43），與 Apify 免費額度、查價排程及 Gmail 分開執行。它只需要公開金鑰，不需 service-role key 或安裝專案依賴。公開金鑰放在 `apikey` header，不能當成使用者 JWT 使用。
+
+[supabase-heartbeat.mjs](../scripts/supabase-heartbeat.mjs) 會驗證 HTTP 200 回傳的是接近目前時間的資料庫時間戳，不會把 HTML 錯誤頁或空回應視為成功。暫時網路故障、408、429 或 5xx 最多嘗試三次，缺少 RPC（PGRST202）、401 或 403 則直接指出需檢查的設定。失敗不等於專案已被暫停，也可能是函式未建立、金鑰失效、權限或服務異常。
+
+首次啟用時：先執行 SQL，再將 workflow 與檢查腳本推送到預設分支，最後執行 `gh workflow run keepalive.yml` 並確認成功。目前只在本機存在的檔案不會自動產生 GitHub 排程。金鑰輪替時更新 repository variable `SUPABASE_PUBLISHABLE_KEY`；更換專案時也要更新 `SUPABASE_URL`。
+
+GitHub 排程可能延遲或漏跑；公開 repo **連續 60 天沒有活動**時也會自動停用排程，可在 Actions 重新啟用。這時不一定會有失敗的 run，因此「失敗時顯示紅色」無法偵測所有漏跑。若預期長期不碰 repo，應另設獨立於 GitHub／Apify 的外部排程，以 POST `{}` 呼叫相同的 `rest/v1/rpc/heartbeat`，設定 `apikey` 與 `Content-Type: application/json` headers，並以逾期未成功的警報檢查是否持續執行。單純 HTTP GET 網站首頁不代表資料庫有活動。見 [GitHub 排程限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
+
+心跳成功只證明資料庫能執行查詢，不代表 Apify 仍有額度、排程正在查價、票價有更新或 Gmail 已送達。這些要分別檢查 Apify run、`cloud_check_jobs` 的嘗試及成功時間、`price_history` 與通知紀錄；監控停用、無有效行程與免費額度耗盡也要分開判斷。不要啟用舊 `monitor.yml` 當作心跳，以免和 Apify 重複查價、寄信。
 
 ## 3. Cloud Run Job
 

@@ -36,7 +36,7 @@ Apify 原生排程每天在 08:00、11:00、14:00、17:00、20:00、23:00 各一
 - 自動最多 30 次／台北日、930 次／預算區間；手動最多 2 次／日、62 次／預算區間；總上限 32 次／日、992 次／預算區間。區間為「今天及前 30 個台北日期」，從最早日期的台北 00:00 起算，跨曆月不重置，也不受排程啟動秒數或伺服器時區影響。失敗、等待過期、未知回應都不退還，刪除規則也不會刪除已消耗額度。
 - 30 個固定排程時槽（含沒有行程的空工作）及每日 2 次手動工作，若全部用滿 1 GB × 180 秒，31 天運算約 US$9.92，超過 Free 每月 US$5 額度；依 2026-10-19 實測每次約 30 秒推估約 US$1.7，另有建置、資料儲存及流量。這只是運算估算；額度用完時 Free 平台會停止執行到下一帳期，期間不查價也不扣款。真正不產生額外帳單仍依靠 Free 的平台阻擋；其他專案工作也會共用帳戶額度。
 
-免費服務可能暫停、故障或額度耗盡，屆時當天查詢可能未完成；不會為補跑而升級或扣款。Supabase Free 也可能因低活動暫停，需管理員恢復。
+免費服務可能暫停、故障或額度耗盡，屆時當天查詢可能未完成；不會為補跑而升級或扣款。Supabase Free 也可能因低活動暫停，需管理員恢復。可另設不依賴 Apify 額度的 [資料庫心跳](DEPLOYMENT.md#免費方案的暫停)；它只確認資料庫可查詢，Apify 排程、額度與票價更新仍需另查。
 
 官方說明：[排程](https://docs.apify.com/actors/running/schedules)、[Schedule API](https://docs.apify.com/api/v2/schedules-post)、[Apify 計價](https://apify.com/pricing)、[Free 額度上限](https://help.apify.com/en/articles/11079614-reaching-platform-limits)、[Supabase 可用性](https://supabase.com/docs/guides/deployment/going-into-prod)。
 

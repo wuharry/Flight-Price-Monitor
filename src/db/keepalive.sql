@@ -1,15 +1,14 @@
 -- Run any time after schema.sql. Nothing else depends on this file and it can be re-run.
 --
--- A Free-plan Supabase project is paused after about a week without requests. Every table and
--- function in this schema is revoked from anon, so a scheduled ping carrying only the publishable
--- key has nothing it is allowed to call, and a rejected request is a poor thing to rely on for
--- proof of activity. This function exists purely to give that ping a legal target.
+-- A Free-plan project can pause after a week of low database activity, even with some requests.
+-- Give the independent heartbeat a legal database query without exposing application data.
+-- This health check cannot guarantee exclusion from the Free-plan pause policy.
 begin;
 
 -- Reads nothing and takes no argument, so exposing it to anon discloses nothing that the
 -- response headers of any other request would not already give away.
 create or replace function public.heartbeat()
-returns timestamptz language sql stable set search_path = public as $$ select now() $$;
+returns timestamptz language sql stable security invoker set search_path = pg_catalog as $$ select now() $$;
 revoke all on function public.heartbeat() from public;
 grant execute on function public.heartbeat() to anon, authenticated, service_role;
 

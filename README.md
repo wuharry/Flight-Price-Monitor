@@ -4,6 +4,8 @@
 
 網站以 Supabase 儲存行程，Apify Free 每天執行 Google Flights 查價，符合條件時使用 Gmail SMTP 通知；使用者電腦可關機。設定與免費額度限制見 [雲端網站部署](docs/CLOUD-WEBSITE.md)。舊版寄信設定保留於 [Gmail 文件](docs/GMAIL.md)。
 
+資料庫另有不依賴 Apify 額度的 [heartbeat 健康檢查](docs/DEPLOYMENT.md#免費方案的暫停)：每六小時確認一次資料庫時間，先執行 `src/db/keepalive.sql` 再部署 workflow。它降低低活動暫停風險，無法保證免費方案不暫停，也不代表查價或寄信正常。
+
 多人網站：GitHub Pages 提供註冊、登入、個人監控與歷史票價；Supabase RLS 隔離資料。部署步驟見 [雲端網站部署](docs/CLOUD-WEBSITE.md)。本機管理工具見 [管理介面](docs/ADMIN.md)。
 
 TypeScript 機票價格監控器。`google-flights` 來源透過公開介面選取虎航直飛行程，讀取虎航航空公司賣方的含稅參考總價；不提供稅費拆分或 tigerLight 驗證，Google 資料可能延遲最多 24 小時。原有 `tigerair` 來源仍以 Playwright 開啟台灣虎航的正常訂票頁，讀取官方頁面自己的 GraphQL 票價回應。兩種來源的歷史分開比較。查不到、售完、驗證失敗或資料格式改變時回報失敗，不寫入假價格。
@@ -70,6 +72,7 @@ src/db/local.repository.ts        本地原子寫入與檔案鎖
 src/db/price.repository.ts        Supabase 倉儲
 src/db/schema.sql                 可重跑的 schema／migration／RPC
 src/db/seed.sql                   可修改的監控範例
+src/db/keepalive.sql              heartbeat()：公開的資料庫健康檢查，不開放業務資料
 tests/                           票價、告警、儲存、寄信、資料庫測試
 Dockerfile                       Cloud Run Job 映像
 .github/workflows/               CI 與可選排程
