@@ -1,0 +1,46 @@
+name: Supabase keepalive
+
+# A Free-plan project is paused after roughly a week with no requests. Nothing else reaches this
+# project on a schedule: the monitor job is gated behind MONITOR_ENABLED and the website only
+# calls Supabase while somebody is using it.
+on:
+  workflow_dispatch:
+  schedule:
+    # Every third day, off the hour. GitHub drops scheduled runs under load, so the gap is set so
+    # that two consecutive misses still land inside the pause window.
+    #
+    # This job has a failure mode of its own: a public repository's scheduled workflows are turned
+    # off after 60 days with no repository activity, and the project is paused soon after. GitHub
+    # warns by mail first and the Actions page re-enables it. An off-repo cron hitting the same
+    # endpoint with the same publishable key is the alternative for longer quiet spells.
+    - cron: '43 5 */3 * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://dejudisyuvkdkshnykog.supabase.co' }}
+      # Publishable by design, and already served inside the deployed website's JavaScript; set the
+      # repository variable to override it after a key rotation.
+      SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_KDZRikLvyzWj6-TTFrleOQ_gHR0pjXk' }}
+    steps:
+      # Needs src/db/keepalive.sql to have been applied once in the SQL editor. A failure here is
+      # worth seeing: it means the project is already paused, or unreachable, or the key is stale.
+      - name: Call heartbeat()
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 30 \
+            --retry 3 --retry-delay 15 --retry-all-errors \
+            -X POST "$SUPABASE_URL/rest/v1/rpc/heartbeat" \
+            -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_PUBLISHABLE_KEY" \
+            -H 'Content-Type: application/json' \
+            -d '{}'
+          echo
