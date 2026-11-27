@@ -1,6 +1,6 @@
 {
-  "title": "Google Flights 虎航參考價監控",
-  "description": "每次執行最多查詢一條行程；排程只由伺服器選取已啟用的網站行程。Google Flights 報價可能延遲，不代表 tigerLight 或虎航即時結帳價。寄信設定請放 Runtime Secret，勿放 Input。",
+  "title": "Google Flights 廉航參考價監控",
+  "description": "每次執行最多查詢一條行程；排程只由伺服器選取已啟用的網站行程。Google Flights 報價可能延遲，實際價格以航空公司結帳頁為準。寄信設定請放 Runtime Secret，勿放 Input。",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
@@ -27,7 +27,7 @@
     },
     "provider": {
       "title": "報價來源",
-      "description": "使用 Google Flights 所選虎航直飛行程的航空公司賣方參考價。",
+      "description": "使用 Google Flights 所選航空公司直飛行程的航空公司賣方參考價。",
       "type": "string",
       "editor": "select",
       "enum": [
@@ -39,7 +39,7 @@
       "title": "查詢條件（check / test-email）",
       "type": "object",
       "editor": "json",
-      "description": "check / test-email 必填 origin、destination、departureDate、可選 returnDate、adults、currency（TWD）。日期格式 YYYY-MM-DD。monitor / website-check / scheduled-check 請移除此欄位。"
+      "description": "check / test-email 必填 origin、destination、departureDate、可選 returnDate、adults、currency（TWD）。airline 可填 IT（台灣虎航，預設）、MM（樂桃）、TR（酷航）、UO（香港快運）、7C（濟州航空）。日期格式 YYYY-MM-DD。monitor / website-check / scheduled-check 請移除此欄位。"
     },
     "watchRules": {
       "title": "監控規則（monitor）",

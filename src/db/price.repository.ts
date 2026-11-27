@@ -5,7 +5,7 @@ import { getSupabaseClient } from './supabase.js';
 
 export class PriceRepository implements MonitorRepository {
   private client: SupabaseClient;
-  constructor(client?: SupabaseClient, private scope?: { ruleId: string; userId: string }) {
+  constructor(client?: SupabaseClient, private scope?: { ruleId: string; userId: string; jobId: string; runId: string }) {
     this.client = client ?? getSupabaseClient();
   }
   private assertRule(ruleId: string) {
@@ -30,7 +30,7 @@ export class PriceRepository implements MonitorRepository {
     const { data, error } = await query.order('id');
     if (error) throw new Error('Read watch rules: ' + error.message);
     const rules = (data ?? []).map(row => watchRuleSchema.parse({
-      id: row.id, userId: row.user_id ?? undefined, provider: row.provider, origin: row.origin, destination: row.destination,
+      id: row.id, userId: row.user_id ?? undefined, provider: row.provider, airline: row.airline, origin: row.origin, destination: row.destination,
       departureDate: row.departure_date, returnDate: row.return_date ?? undefined, adults: row.adults,
       currency: row.currency, targetPrice: row.target_price == null ? undefined : Number(row.target_price),
       notifyNewLow: row.notify_new_low, newLowDays: row.new_low_days,
@@ -63,7 +63,10 @@ export class PriceRepository implements MonitorRepository {
         alert.payload.rule.id !== this.scope.ruleId || alert.payload.rule.userId !== this.scope.userId)) {
       throw new Error('Website worker cannot create another owner notification');
     }
-    const { error } = await this.client.rpc('record_price_check', { p_history: history, p_alert: alert ?? null });
+    const { error } = await this.client.rpc(this.scope ? 'record_claimed_price_check' : 'record_price_check', {
+      ...(this.scope && { p_job_id: this.scope.jobId, p_run_id: this.scope.runId, p_user_id: this.scope.userId }),
+      p_history: history, p_alert: alert ?? null,
+    });
     if (error) throw new Error('Record price check: ' + error.message);
   }
   async getPendingAlerts(): Promise<AlertRecord[]> {

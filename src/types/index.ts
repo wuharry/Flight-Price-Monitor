@@ -1,4 +1,7 @@
+import type { AirlineCode } from '../airlines.js';
+
 export interface FlightSearch {
+  airline?: AirlineCode;
   origin: string;
   destination: string;
   departureDate: string;
@@ -49,11 +52,11 @@ export interface GoogleFlightsPriceResult extends FlightSearch {
   totalPrice: number;
   checkedAt: string;
   bookingUrl: string;
-  priceBasis: 'google-flights-tigerair-reference-including-tax-v1';
+  priceBasis: 'google-flights-tigerair-reference-including-tax-v1' | 'google-flights-airline-reference-including-tax-v1';
   legs: GoogleFlightsLeg[];
   reference: {
     source: 'google-flights';
-    seller: 'Tigerair Taiwan';
+    seller: string;
     taxInclusive: true;
     fareFamily: null;
     yearVerifiedFromDom: false;

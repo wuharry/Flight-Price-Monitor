@@ -51,8 +51,10 @@ test('cloud-check jobs keep ownership, run claims, expiry and quota data private
     await assert.rejects(db.query("update cloud_check_jobs set status='succeeded' where id=$1",[job.jobId]),/permission denied/);
     await assert.rejects(db.query('select claim_cloud_check_job($1,$2)',[job.jobId,'runA']),/permission denied/);
     await service();
-    const claim = (await db.query<{job: {watch_rule: {id: string; userId: string}; expires_at: string}}>(
+    await db.query("update watch_rules set airline='MM' where id=$1", [rules[0]]);
+    const claim = (await db.query<{job: {watch_rule: {id: string; userId: string; airline: string}; expires_at: string}}>(
       'select claim_cloud_check_job($1,$2) job',[job.jobId,'runA'])).rows[0].job;
+    assert.equal(claim.watch_rule.airline, 'MM');
     assert.equal(claim.watch_rule.id,rules[0]); assert.equal(claim.watch_rule.userId,alice);
     await assert.rejects(db.query('select claim_cloud_check_job($1,$2)',[job.jobId,'runA']),/not_claimable/);
     await assert.rejects(db.query("select finish_cloud_check_job($1,$2,'succeeded',16088,'TWD',null,'accepted')",[job.jobId,'runB']),/not_running/);
@@ -157,4 +159,19 @@ test('cloud-check Edge never dispatches rejected reservations or retries uncerta
   assert.equal(response.status,202); assert.equal(dispatches,1);
   assert.deepEqual(f.calls.map(call=>call.name),['reserve_cloud_check_job']);
   assert.equal((await response.json() as {dispatch:string}).dispatch,'unconfirmed');
+});
+
+test('Edge dispatches once only when an unclaimed home job is atomically routed to cloud', async () => {
+  for (const cloud of [true,false,null]) {
+    const jobId=randomUUID();
+    let waits=0;
+    const f=fixture({ waitForHomePickup:async()=>{waits++;}, rpc:async name => {
+      if (name==='reserve_cloud_check_job') return {data:{jobId,executor:'home'},error:null};
+      if (name==='route_unclaimed_home_job') return {data:cloud,error:cloud===null?{message:'lost reply'}:null};
+      return {data:null,error:null};
+    }});
+    const response=await f.handler(f.request());
+    assert.equal(((await response.json()) as {dispatch:string}).dispatch,cloud===null?'unconfirmed':cloud?'started':'home');
+    assert.equal(waits,1); assert.equal(f.posts.length,cloud?1:0);
+  }
 });

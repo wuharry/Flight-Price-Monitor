@@ -1,9 +1,13 @@
+import { airlines, googleQuoteLabel } from '../src/airlines.ts';
 import { createClient } from '@supabase/supabase-js';
-import { checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from './cloud-check-ui.js';
+import { blocksManualCheck, checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from './cloud-check-ui.js';
 
 const client = createClient(__SUPABASE_URL__, __SUPABASE_KEY__);
 const $ = s => document.querySelector(s);
 const form = $('#rule-form');
+for (const [code, airline] of Object.entries(airlines)) {
+  form.elements.airline.add(new Option(`${airline.name}（${code}）`, code));
+}
 let user = null, rules = [], recovery = false, generation = 0, currentFilterRuleId = null;
 let noticeTimer = null;
 let historyRequest = 0;
@@ -59,6 +63,8 @@ const AIRPORTS = {
   'HKT': { city: '普吉島', name: '普吉國際機場', short: '普吉島' },
   'DAD': { city: '峴港', name: '峴港國際機場', short: '峴港' },
   'PQC': { city: '富國島', name: '富國國際機場', short: '富國島' },
+  'HKG': { city: '香港', name: '香港國際機場', short: '香港' },
+  'SIN': { city: '新加坡', name: '樟宜機場', short: '新加坡/樟宜' },
   'MFM': { city: '澳門', name: '澳門國際機場', short: '澳門' }
 };
 
@@ -166,9 +172,17 @@ function setTripType(type) {
   }
 }
 
-function getBookingUrl(r) {
-  const publicQuoteUrl = trustedGoogleBookingUrl(latestQuotes.get(r.id));
-  if (r.provider === 'google-flights' && publicQuoteUrl) return publicQuoteUrl;
+function matchingQuoteUrl(rule) {
+  const quote = latestQuotes.get(rule.id);
+  if (!quote || rule.provider !== quote.provider || (quote.airline ?? 'IT') !== (rule.airline ?? 'IT') ||
+      quote.origin !== rule.origin || quote.destination !== rule.destination ||
+      quote.departureDate !== rule.departure_date || (quote.returnDate ?? null) !== rule.return_date ||
+      quote.adults !== rule.adults) return null;
+  return trustedGoogleBookingUrl(quote);
+}
+
+function getAirlineUrl(r) {
+  if (r.airline && r.airline !== 'IT') return airlines[r.airline].website;
   const params = new URLSearchParams({
     adult: String(r.adults || 1),
     children: '0',
@@ -188,6 +202,7 @@ function getBookingUrl(r) {
 
 function resetRule() {
   form.reset();
+  form.elements.airline.disabled = false;
   form.elements.id.value = '';
   form.elements.origin.value = 'TPE';
   form.elements.destination.value = 'NRT';
@@ -252,8 +267,8 @@ async function history(ruleId) {
     const priceText = `NT$ ${Number(row.price).toLocaleString('zh-TW')}`;
 
     const tdRoute = node('td', routeText);
-    const provider = rule?.provider || rules.find(r => r.id === row.watch_rule_id)?.provider;
-    tdRoute.append(node('small', provider === 'google-flights' ? 'Google Flights 虎航參考價' : provider === 'tigerair' ? '舊版虎航查價' : '舊版票價紀錄', 'history-source'));
+    const provider = row.result?.provider;
+    tdRoute.append(node('small', provider === 'google-flights' ? googleQuoteLabel(row.result?.airline) : provider === 'tigerair' ? '舊版虎航查價' : '舊版票價紀錄', 'history-source'));
     const tdTime = node('td', dateText);
     const tdPrice = node('td', priceText, 'price-cell');
     tr.append(tdRoute, tdTime, tdPrice);
@@ -317,7 +332,7 @@ async function refreshCloudJobs({ latest = false } = {}) {
 async function startCloudCheck(rule) {
   const reason = checkUnavailableReason(rule, todayTaipei());
   if (reason) { notice(reason, true); return; }
-  if (!user || dispatchingRules.size || [...cloudJobs.values()].some(job => isActiveJob(job))) return;
+  if (!user || dispatchingRules.size || blocksManualCheck(cloudJobs.values(), rule.id)) return;
   const version = generation;
   dispatchingRules.add(rule.id);
   renderRules();
@@ -334,11 +349,12 @@ async function startCloudCheck(rule) {
     if (!data?.jobId) throw Error('invalid-response');
     cloudJobs.set(rule.id, { id: data.jobId, watch_rule_id: rule.id, status: data.status || 'reserved',
       expires_at: data.expiresAt || new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      executor: data.dispatch === 'home' ? 'home' : 'cloud',
       created_at: new Date().toISOString(), error_code: data.dispatch === 'rejected' ? 'cloud-start-rejected' : null });
     cloudPollStartedAt = Date.now();
     const remaining = Number.isInteger(data.remainingToday) ? `今天還可手動查 ${data.remainingToday} 次。` : '';
     notice(data.dispatch === 'rejected' ? cloudErrorMessage('cloud-start-rejected') : data.dispatch === 'unconfirmed'
-      ? cloudErrorMessage('dispatch-uncertain') : `已送出一次雲端查價。${remaining}`, data.dispatch === 'rejected');
+      ? cloudErrorMessage('dispatch-uncertain') : `已送出一次查價。${remaining}`, data.dispatch === 'rejected');
   } catch {
     if (version !== generation || !user) return;
     await refreshCloudJobs({ latest: true });
@@ -358,10 +374,11 @@ function renderScheduleState() {
   $('#schedule-detail').textContent = view.detail;
   $('#active-label').textContent = view.mode === 'enabled' ? '每日查價行程' : '可查價行程';
   $('#dashboard-intro').textContent = view.mode === 'enabled'
-    ? '填行程 → 啟用並儲存 → 等下一輪雲端查價，符合條件時寄信。每天固定時段輪流查，電腦與網頁不必一直開著。'
+    ? '填行程 → 啟用並儲存。系統會依下方排程查價，符合條件時寄信。'
     : '填行程 → 啟用並儲存 → 確認下方排程狀態。也可按「立即查價」先查一次。';
   $('#enabled-help').textContent = view.mode === 'enabled'
-    ? `儲存後從下一輪安排，目前每條每天最多 ${view.checksPerRulePerDay} 次；停用後不再開始新查詢`
+    ? cloudSchedule.homeOnline ? '儲存後家用電腦會輪流查價，每條行程最快每小時一次'
+      : `儲存後從下一輪安排，目前每條每天最多 ${view.checksPerRulePerDay} 次；停用後不再開始新查詢`
     : view.mode === 'not-eligible' ? '帳號尚未開通，請聯絡管理員'
       : '請先確認上方排程狀態；儲存不會立即查價或寄信';
 }
@@ -464,7 +481,7 @@ function renderRules() {
     priceRow.append(priceIcon, node('span', priceText, r.target_price ? 'watch-target-tag' : ''));
 
     details.append(dateRow, paxRow, priceRow);
-    details.append(node('div', r.provider === 'google-flights' ? '來源：Google Flights 虎航參考價' : '來源：舊版虎航查價', 'watch-source'));
+    details.append(node('div', r.provider === 'google-flights' ? '來源：' + googleQuoteLabel(r.airline) : '來源：舊版虎航查價', 'watch-source'));
 
     // Conditions row
     const conditionsRow = node('div', '', 'watch-conditions-row');
@@ -482,12 +499,12 @@ function renderRules() {
     const buttons = node('div', '', 'actions');
     const checkNow = node('button', '立即查價', 'check-now-btn');
     checkNow.type = 'button';
-    const unavailable = checkUnavailableReason(r, todayTaipei());
+    const unavailable = checkUnavailableReason(r, todayTaipei()) || (cloudSchedule?.sourcePaused ? cloudErrorMessage('source-paused') : '');
     const currentJob = cloudJobs.get(r.id);
     const activeJob = isActiveJob(currentJob);
-    const anyActiveJob = [...cloudJobs.values()].some(job => isActiveJob(job));
-    checkNow.disabled = !!unavailable || anyActiveJob || dispatchingRules.size > 0;
-    checkNow.title = unavailable || (anyActiveJob ? '請等目前的查價完成' : '手動執行一次；此行程本輪的自動查價將略過');
+    const blocked = blocksManualCheck(cloudJobs.values(), r.id);
+    checkNow.disabled = !!unavailable || blocked || dispatchingRules.size > 0;
+    checkNow.title = unavailable || (blocked ? '請等目前的查價完成' : '手動查詢這條行程的票價');
     if (activeJob || dispatchingRules.has(r.id)) checkNow.textContent = dispatchingRules.has(r.id) ? '送出中…' : '查價中…';
     checkNow.onclick = () => startCloudCheck(r);
     const edit = node('button', '編輯', 'secondary');
@@ -502,6 +519,7 @@ function renderRules() {
           else input.value = v ?? '';
         }
       }
+      form.elements.airline.disabled = r.provider !== 'google-flights';
       setTripType(r.return_date ? 'round' : 'oneway');
       syncDateLimits();
       $('#editor-title').textContent = `編輯行程：${r.origin} ➔ ${r.destination}`;
@@ -542,13 +560,13 @@ function renderRules() {
       });
     };
 
-    // Tigerair Official Booking Link
-    const hasGoogleQuote = r.provider === 'google-flights' && !!trustedGoogleBookingUrl(latestQuotes.get(r.id));
-    const bookLink = node('a', hasGoogleQuote ? '查看參考行程 ↗' : '虎航官網查價 ↗', 'airline-link-btn');
-    bookLink.href = getBookingUrl(r);
+    const quoteUrl = matchingQuoteUrl(r);
+    const airlineName = airlines[r.airline ?? 'IT'].name;
+    const bookLink = node('a', quoteUrl ? '查看參考行程 ↗' : airlineName + '官網 ↗', 'airline-link-btn');
+    bookLink.href = quoteUrl ?? getAirlineUrl(r);
     bookLink.target = '_blank';
     bookLink.rel = 'noopener noreferrer';
-    bookLink.title = hasGoogleQuote ? '前往這次查得的 Google Flights 公開行程，確認價格後再訂票' : '前往台灣虎航官網確認實際票價';
+    bookLink.title = quoteUrl ? '前往這次查得的 Google Flights 公開行程，確認價格後再訂票' : '前往' + airlineName + '官網確認實際票價';
 
     const checkArea = node('div', '', 'cloud-check-area');
     checkArea.append(checkNow);
@@ -567,6 +585,7 @@ function renderRules() {
       copy.type = 'button';
       copy.onclick = () => {
         edit.onclick();
+        form.elements.airline.disabled = false;
         form.elements.id.value = '';
         $('#editor-title').textContent = '新增雲端行程';
         notice('已複製行程內容。請確認日期，啟用並儲存，再確認上方排程狀態。');

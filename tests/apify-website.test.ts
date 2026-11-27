@@ -9,6 +9,7 @@ import { SupabaseWebsiteJobs, type WebsiteClaim, type WebsiteCompletion, type We
 import type { AlertRecord, GoogleFlightsPriceResult, MonitorRepository, PriceHistory } from '../src/types/index.js';
 import { googleFlightsPriceBasis, searchKey, watchRuleSchema } from '../src/validation.js';
 import { NoMatchingItineraryError } from '../src/providers/no-matching-itinerary.js';
+import { ProviderAccessDeniedError } from '../src/providers/access-denied.js';
 
 const userId = '11111111-1111-4111-8111-111111111111';
 const ruleId = '22222222-2222-4222-8222-222222222222';
@@ -95,6 +96,18 @@ test('failed website query records a sanitized failed job without a false quote 
   assert.deepEqual(f.completions, [{ status: 'failed', emailStatus: 'not-triggered', errorCode: 'query-or-notification-failed' }]);
 });
 
+test('provider responses distinguish shared pauses from a temporary worker failure', async () => {
+  for (const [status, errorCode] of [[403, 'source-blocked'], [429, 'source-rate-limited'], [503, 'query-or-notification-failed']] as const) {
+    const f = fixture();
+    f.deps.provider.search = async () => { throw new ProviderAccessDeniedError('google-flights', 'www.google.com', status); };
+    const output = await runActorInput({ action: 'website-check', jobId }, f.deps);
+    assert.equal(output.status, 'FAILED');
+    assert.deepEqual(f.completions, [{ status: 'failed', emailStatus: 'not-triggered', errorCode }]);
+    assert.equal(f.repository.history.length, 0);
+    assert.equal(f.counts().sends, 0);
+  }
+});
+
 test('website no-matching-itinerary classification records a specific failed job without a price, new alert or date substitution', async () => {
   const f = fixture(); let queries = 0;
   f.deps.provider = { name: 'google-flights', search: async actual => {
@@ -136,7 +149,7 @@ test('scoped Supabase repository filters outbox reads/updates and blocks cross-r
       return new Response('[]', { headers: { 'Content-Type': 'application/json' } });
     } },
   });
-  const repository = new PriceRepository(client, { ruleId, userId });
+  const repository = new PriceRepository(client, { ruleId, userId, jobId, runId: claim.runId });
   await repository.getActiveRules(); await repository.getPendingAlerts(); await repository.markAlert('alert-fixture', 'expired');
   assert.equal(calls[0].url.searchParams.get('id'), 'eq.' + ruleId);
   assert.equal(calls[0].url.searchParams.get('user_id'), 'eq.' + userId);

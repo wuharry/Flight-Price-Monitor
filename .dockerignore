@@ -10,3 +10,11 @@
 !tests/
 !tests/**
 !THIRD_PARTY_NOTICES.txt
+!supabase/
+!supabase/functions/
+!supabase/functions/cloud-check/
+!supabase/functions/cloud-check/handler.ts
+!web/
+!web/cloud-check-ui.js
+!.actor/
+!.actor/input_schema.json

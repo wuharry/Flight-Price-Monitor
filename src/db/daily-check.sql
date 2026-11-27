@@ -33,7 +33,10 @@ begin
     'roundStarts',jsonb_build_array('08:00','11:00','14:00','17:00','20:00','23:00'),'roundMinutes',20,
     -- Five rules fit every round; more share the 30 daily slots, so each rule gets fewer.
     'checksPerRulePerDay',ceil(30.0/greatest(v_rule_count,5))::integer,
-    'scheduledDailyLimit',30,'manualDailyLimit',2);
+    'scheduledDailyLimit',30,'manualDailyLimit',2)
+    || case when v_eligible and public.flight_source_paused() then jsonb_build_object('sourcePaused',true) else '{}'::jsonb end
+    || case when v_eligible and exists(select 1 from public.home_worker_state where last_poll is not null)
+      then jsonb_build_object('homeOnline',public.home_worker_online()) else '{}'::jsonb end;
 end;
 $$;
 
@@ -61,16 +64,21 @@ begin
     or p_allowed_emails is null or coalesce(cardinality(p_allowed_emails),0)=0 then
     return jsonb_build_object('status','disabled');
   end if;
+  if public.flight_source_paused() then return jsonb_build_object('status','source-paused'); end if;
+  if public.home_worker_online() and exists(select 1 from public.cloud_check_jobs
+      where executor='cloud' and trigger_source='scheduled' and created_at>=v_today) then
+    return jsonb_build_object('status','home-online');
+  end if;
   update public.cloud_check_jobs set status='expired',finished_at=now(),error_code='expired'
     where status in ('reserved','running') and expires_at<=now();
-  if exists (select 1 from public.cloud_check_jobs where trigger_source='scheduled'
+  if exists (select 1 from public.cloud_check_jobs where trigger_source='scheduled' and executor='cloud'
     and status in ('reserved','running') and expires_at>now()) then
     return jsonb_build_object('status','busy');
   end if;
   select count(*) filter (where trigger_source='scheduled'),count(*) into v_day_count,v_global_day_count
-    from public.cloud_check_jobs where created_at>=v_today;
+    from public.cloud_check_jobs where created_at>=v_today and (executor='cloud' or trigger_source='manual');
   select count(*) filter (where trigger_source='scheduled'),count(*) into v_month_count,v_global_month_count
-    from public.cloud_check_jobs where created_at>=v_window;
+    from public.cloud_check_jobs where created_at>=v_window and (executor='cloud' or trigger_source='manual');
   if v_day_count>=30 or v_global_day_count>=32 then return jsonb_build_object('status','daily-limit'); end if;
   if v_month_count>=930 or v_global_month_count>=992 then return jsonb_build_object('status','monthly-limit'); end if;
 
@@ -83,12 +91,12 @@ begin
     and r.departure_date >= (now() at time zone 'Asia/Taipei')::date
     and exists (select 1 from unnest(v_settings.allowed_emails) e where lower(btrim(e))=lower(u.email))
     and exists (select 1 from unnest(p_allowed_emails) e where lower(btrim(e))=lower(u.email))
-    -- Every source/status counts for the current round's period.
-    -- Failed/expired/uncertain work cannot be retried by another slot in that same period.
+    -- Cloud and manual attempts consume their round. A home sample has its own cadence.
     and not exists (select 1 from public.cloud_check_jobs j where j.watch_rule_id=r.id
-      and j.created_at>=v_period_start)
+      and ((j.executor='cloud' or j.trigger_source='manual') and j.created_at>=v_period_start
+        or j.executor='home' and j.created_at>=now()-interval '5 minutes'))
     and (select count(*) from public.cloud_check_jobs j where j.watch_rule_id=r.id
-      and j.trigger_source='scheduled' and j.created_at>=v_today)<6
+      and j.trigger_source='scheduled' and j.executor='cloud' and j.created_at>=v_today)<6
     -- An SMTP result left uncertain by an earlier run must not be automatically sent again by a later round.
     and not exists (select 1 from public.alerts a where a.watch_rule_id=r.id
       and a.status='pending' and a.created_at>now()-interval '23 hours')
@@ -104,6 +112,42 @@ begin
     'remainingMonth',least(929-v_month_count,991-v_global_month_count));
 end;
 $$;
+
+-- One outbound poll from the home Docker host. Only this RPC advertises worker availability.
+-- Serializing both schedulers with manual reservations makes starting two containers harmless.
+create or replace function public.poll_home_check_job()
+returns uuid language plpgsql security definer set search_path=public as $$
+declare v_job uuid; v_rule public.watch_rules;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('flight-monitor-cloud-check-v1',0));
+  update public.home_worker_state set last_poll=now() where singleton
+    and (last_poll is null or last_poll < now()-interval '30 seconds');
+  if not public.home_worker_can_pick_up() or public.flight_source_paused() then return null; end if;
+  select id into v_job from public.cloud_check_jobs where executor='home' and status='reserved'
+    and run_id is null and expires_at>now() order by created_at limit 1;
+  if found then return v_job; end if;
+  if exists(select 1 from public.cloud_check_jobs where status in ('reserved','running') and expires_at>now())
+    or exists(select 1 from public.cloud_check_jobs where created_at>now()-interval '5 minutes')
+    then return null; end if;
+  select r.* into v_rule from public.watch_rules r join auth.users u on u.id=r.user_id
+    join public.cloud_monitor_settings s on s.singleton and s.enabled
+    left join lateral (select max(created_at) as last_attempt from public.cloud_check_jobs
+      where watch_rule_id=r.id) attempts on true
+    where r.enabled and r.provider='google-flights' and u.email_confirmed_at is not null
+      and r.departure_date>=(now() at time zone 'Asia/Taipei')::date
+      and exists(select 1 from unnest(s.allowed_emails) e where lower(btrim(e))=lower(u.email))
+      and (attempts.last_attempt is null or attempts.last_attempt<=now()-interval '1 hour')
+      and not exists(select 1 from public.alerts a where a.watch_rule_id=r.id
+        and a.status='pending' and a.created_at>now()-interval '23 hours')
+    order by attempts.last_attempt nulls first,r.id limit 1;
+  if not found then return null; end if;
+  insert into public.cloud_check_jobs(watch_rule_id,user_id,executor,trigger_source)
+    values(v_rule.id,v_rule.user_id,'home','scheduled') returning id into v_job;
+  return v_job;
+end;
+$$;
+revoke all on function public.poll_home_check_job() from public,anon,authenticated;
+grant execute on function public.poll_home_check_job() to service_role;
 
 -- Per-rule workers may overlap on different rules. Legacy whole-monitor runs are exclusive
 -- with every per-rule worker. The same advisory lock closes check/insert races in both directions.

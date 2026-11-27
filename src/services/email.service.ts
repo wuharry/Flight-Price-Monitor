@@ -1,3 +1,4 @@
+import { googleQuoteLabel } from '../airlines.js';
 import { config } from '../config.js';
 import type { AlertRecord, FlightPriceResult } from '../types/index.js';
 import { sendGmail, type GmailFactory } from './gmail.js';
@@ -11,12 +12,13 @@ export interface EmailReceipt {
   accepted: true;
 }
 function renderPriceMessage(result: FlightPriceResult, reason: string, subject: string) {
-  const google = result.priceBasis === 'google-flights-tigerair-reference-including-tax-v1';
+  const google = 'reference' in result;
   const pricing = google ? [
-    'Google Flights 虎航參考價',
-    '售票方（seller）：Tigerair Taiwan',
+    googleQuoteLabel(result.airline),
+    `售票方（seller）：${result.reference.seller}`,
     `含稅參考總價：NT$${result.totalPrice.toLocaleString('zh-TW')}`,
-    'Google Flights 未提供未稅票價與稅費拆分；未驗證 tigerLight 票價方案。',
+    result.airline && result.airline !== 'IT' ? 'Google Flights 未提供未稅票價與稅費拆分。' :
+      'Google Flights 未提供未稅票價與稅費拆分；未驗證 tigerLight 票價方案。',
     ...result.legs.map(leg => `${leg.requestedDate} ${leg.origin} → ${leg.destination}${leg.flightNumber ? ' ' + leg.flightNumber : ''}；出發 ${leg.departureTimeLabel}／抵達 ${leg.arrivalTimeLabel}`),
     '此為 Google Flights 所選行程的航空公司參考報價；合作夥伴資訊可能有最多 24 小時延遲。',
     'Google 頁面未獨立驗證行程年份；請在訂票頁確認完整日期、行李與付款條件。',
@@ -40,7 +42,7 @@ function renderPriceMessage(result: FlightPriceResult, reason: string, subject: 
 }
 export function renderEmail(alert: AlertRecord) {
   const { rule, result, trigger } = alert.payload;
-  const provider = result.priceBasis === 'google-flights-tigerair-reference-including-tax-v1' ? 'Google Flights 虎航參考價' : rule.provider;
+  const provider = 'reference' in result ? googleQuoteLabel(result.airline) : rule.provider;
   const subject = `✈ ${provider} ${rule.origin} → ${rule.destination} NT$${result.totalPrice.toLocaleString('zh-TW')}`;
   return renderPriceMessage(result, trigger.reason, subject);
 }
@@ -60,7 +62,7 @@ export class EmailService implements NotificationSender {
     this.receipt = undefined;
     const shortId = id.replace(/[^a-z0-9]/gi, '').slice(0, 8);
     if (shortId.length !== 8) throw new Error('Price test requires a unique ID of at least eight letters or digits');
-    const provider = result.priceBasis === 'google-flights-tigerair-reference-including-tax-v1' ? 'Google Flights 虎航參考價' : result.provider;
+    const provider = 'reference' in result ? googleQuoteLabel(result.airline) : result.provider;
     const subject = `Flight Monitor 查價與寄信測試 ${shortId}：${provider} ${result.origin} → ${result.destination} NT$${result.totalPrice.toLocaleString('zh-TW')}`;
     const message = renderPriceMessage(result,
       '這是實際查價與寄信測試，不代表符合監控門檻或已訂票。寄信服務接受郵件後，仍需由收件人確認收件匣及垃圾郵件。', subject);

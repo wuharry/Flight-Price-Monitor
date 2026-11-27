@@ -5,8 +5,9 @@ import type { FlightProvider } from '../providers/base.js';
 import type { AlertRecord, FlightPriceResult, FlightSearch, MonitorRepository, WatchRule } from '../types/index.js';
 import type { EmailReceipt, NotificationSender } from '../services/email.service.js';
 import { PriceService } from '../services/price.service.js';
-import { googleFlightsPriceBasis, searchKey, searchSchema, todayTaipei, watchRuleSchema } from '../validation.js';
-import type { ScheduledNoopStatus, ScheduledWebsiteJobs, WebsiteJobs } from './website.js';
+import { referencePriceBasis, searchKey, searchSchema, todayTaipei, watchRuleSchema } from '../validation.js';
+import type { ScheduledNoopStatus, ScheduledWebsiteJobs, WebsiteCompletion, WebsiteJobs } from './website.js';
+import { ProviderAccessDeniedError } from '../providers/access-denied.js';
 import { NoMatchingItineraryError } from '../providers/no-matching-itinerary.js';
 
 const googleRule = z.preprocess(value => value && typeof value === 'object' ?
@@ -60,7 +61,7 @@ export interface ActorOutput {
 }
 
 function verifyQuote(quote: FlightPriceResult, search: FlightSearch): FlightPriceResult {
-  if (quote.provider !== 'google-flights' || quote.priceBasis !== googleFlightsPriceBasis ||
+  if (quote.provider !== 'google-flights' || quote.priceBasis !== referencePriceBasis(search.airline) ||
       searchKey(quote) !== searchKey({ ...search, provider: 'google-flights' }) ||
       !Number.isFinite(quote.totalPrice) || quote.totalPrice <= 0 ||
       !Number.isFinite(Date.parse(quote.checkedAt)) || Math.abs(Date.now() - Date.parse(quote.checkedAt)) > 300000) {
@@ -99,7 +100,7 @@ export async function runActorInput(raw: unknown, dependencies: ActorDependencie
     }
     const claim = await jobs.claim(jobId!, dependencies.runId);
     let finished = false;
-    let noMatchingItinerary = false;
+    let errorCode: WebsiteCompletion['errorCode'] = 'query-or-notification-failed';
     let quote: FlightPriceResult | undefined;
     let email: ActorEmail | undefined;
     try {
@@ -107,7 +108,14 @@ export async function runActorInput(raw: unknown, dependencies: ActorDependencie
       const provider: FlightProvider = { name: dependencies.provider.name,
         search: async search => {
           try { return quote = verifyQuote(await dependencies.provider.search(search), search); }
-          catch (error) { noMatchingItinerary = error instanceof NoMatchingItineraryError; throw error; }
+          catch (error) {
+            if (error instanceof NoMatchingItineraryError) errorCode = 'no-matching-itinerary';
+            if (error instanceof ProviderAccessDeniedError) {
+              if (error.status === 429) errorCode = 'source-rate-limited';
+              else if (error.status === null || error.status === 403 || error.status === 401) errorCode = 'source-blocked';
+            }
+            throw error;
+          }
         } };
       const summary = await new PriceService(jobs.repository(claim), email, [provider], options.EMAIL_MODE === 'send').runAllActiveRules();
       const emailStatus = email.lastReceipt ? 'accepted' : options.EMAIL_MODE === 'send' ? 'not-triggered' : 'preview';
@@ -116,7 +124,7 @@ export async function runActorInput(raw: unknown, dependencies: ActorDependencie
       finished = true;
       await jobs.finish(claim, { status: succeeded ? 'succeeded' : 'failed',
         ...(quote ? { totalPrice: quote.totalPrice, currency: quote.currency } : {}), emailStatus,
-        ...(!succeeded ? { errorCode: noMatchingItinerary ? 'no-matching-itinerary' as const : 'query-or-notification-failed' as const } : {}) });
+        ...(!succeeded ? { errorCode } : {}) });
       return { ...base, status: succeeded ? 'SUCCEEDED' : 'FAILED', quote,
         job: { id: claim.id, status: succeeded ? 'succeeded' : 'failed' }, monitor: summary,
         ...(scheduled ? { scheduled: { status: succeeded ? 'checked' as const : 'failed' as const } } : {}),

@@ -29,10 +29,12 @@ try {
   assert.match(commands, /gcloud run jobs deploy/);
   assert.ok(!commands.includes('browser-test-secret'));
   await page.locator('[name=departureDate]').fill('2027-02-10');
+  await page.locator('[name=source]').selectOption('7C');
   await page.locator('[name=targetPrice]').fill('6500');
   await page.getByRole('button', { name: '儲存監控規則', exact: true }).click();
   await page.locator('#rules .rule').waitFor();
   await page.getByRole('button', { name: '編輯', exact: true }).click();
+  assert.equal(await page.locator('[name=source]').inputValue(), '7C');
   await page.locator('[name=enabled]').uncheck();
   await page.getByRole('button', { name: '儲存監控規則', exact: true }).click();
   await page.locator('#rules .rule').filter({ hasText: '停用' }).waitFor();

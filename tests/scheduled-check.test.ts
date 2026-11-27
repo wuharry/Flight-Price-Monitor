@@ -150,7 +150,7 @@ test('scheduled RPC uses its service-only allowlist input once and rejects ambig
 test('website and scheduled scoped repositories use rule-owner locks while legacy monitors retain their global lock', async () => {
   const calls: unknown[] = [];
   const client = { rpc: async (name: string, args: unknown) => { calls.push({ name, args }); return { data: true, error: null }; } } as unknown as SupabaseClient;
-  const scoped = new PriceRepository(client, { ruleId, userId });
+  const scoped = new PriceRepository(client, { ruleId, userId, jobId, runId });
   assert.equal(await scoped.acquireLock('lease-owner'), true); await scoped.releaseLock('lease-owner');
   const legacy = new PriceRepository(client);
   assert.equal(await legacy.acquireLock('legacy-owner'), true); await legacy.releaseLock('legacy-owner');
@@ -188,7 +188,7 @@ test('scheduled worker reserve/claim/recipient/finish matches real SQL and a rep
       const statements: Record<string, [string, unknown[]]> = {
         reserve_scheduled_cloud_check_job: ['select reserve_scheduled_cloud_check_job($1) data', [args.p_allowed_emails]],
         claim_cloud_check_job: ['select claim_cloud_check_job($1,$2) data', [args.p_job_id, args.p_run_id]],
-        monitor_recipient: ['select monitor_recipient($1,$2) data', [args.p_rule, args.p_owner]],
+        claimed_monitor_recipient: ['select claimed_monitor_recipient($1,$2,$3,$4) data', [args.p_job_id,args.p_run_id,args.p_rule,args.p_owner]],
         finish_cloud_check_job: ['select finish_cloud_check_job($1,$2,$3,$4,$5,$6,$7) data',
           [args.p_job_id, args.p_run_id, args.p_status, args.p_total_price, args.p_currency, args.p_error_code, args.p_email_status]],
       };
@@ -206,7 +206,7 @@ test('scheduled worker reserve/claim/recipient/finish matches real SQL and a rep
     const stored = (await db.query<{ status: string; email_status: string; trigger_source: string; run_id: string }>(
       'select status,email_status,trigger_source,run_id from cloud_check_jobs where id=$1', [output.job!.id])).rows[0];
     assert.deepEqual(stored, { status: 'succeeded', email_status: 'accepted', trigger_source: 'scheduled', run_id: runId });
-    assert.deepEqual(calls, ['reserve_scheduled_cloud_check_job', 'claim_cloud_check_job', 'monitor_recipient', 'finish_cloud_check_job']);
+    assert.deepEqual(calls, ['reserve_scheduled_cloud_check_job', 'claim_cloud_check_job', 'claimed_monitor_recipient', 'finish_cloud_check_job']);
     const repeated = await runActorInput(input, f.deps);
     assert.equal(repeated.status, 'SUCCEEDED'); assert.deepEqual(repeated.scheduled, { status: 'no-eligible-rule' });
     assert.equal(f.counts.queries, 1); assert.equal(f.counts.sends, 1);

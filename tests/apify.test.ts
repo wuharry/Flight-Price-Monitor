@@ -53,6 +53,15 @@ test('check ignores EMAIL_MODE=send, returns real quote, never creates sender or
   assert.equal(output.email.status, 'not-requested');
 });
 
+test('Actor check verifies the requested airline before returning the quote', async () => {
+  const input = { action: 'check', search: { ...search, airline: 'MM' } };
+  await assert.rejects(runActorInput(input, dependencies()), /mismatched/);
+  const result: GoogleFlightsPriceResult = { ...quote(), airline: 'MM', priceBasis: 'google-flights-airline-reference-including-tax-v1',
+    reference: { ...quote().reference, seller: 'Peach Aviation' } };
+  const output = await runActorInput(input, dependencies({ provider: { name: 'google-flights', search: async () => result } }));
+  assert.equal(output.quote?.airline, 'MM');
+});
+
 test('test-email validates credentials before spending a query and never mails an unsuccessful query', async () => {
   let queries = 0, senders = 0;
   const provider = { name: 'google-flights', search: async (): Promise<GoogleFlightsPriceResult> => { queries++; throw new Error('No quote'); } };

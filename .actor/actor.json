@@ -1,7 +1,7 @@
 {
   "actorSpecification": 1,
   "name": "flight-monitor-google-flights",
-  "title": "Flight Monitor — Google Flights 虎航參考價",
+  "title": "Flight Monitor — Google Flights 廉航參考價",
   "version": "1.0",
   "buildTag": "latest",
   "dockerfile": "./Dockerfile",

@@ -105,3 +105,56 @@ test('matching parent airports cannot hide mismatched selected-flight date, rout
     assert.throws(() => parseGoogleFlightsObservation(observation, input), /selected flight mismatch/);
   }
 });
+
+test('a non-Tigerair search keeps its carrier in the request and isolates price history', () => {
+  const tiger = { ...input, provider: 'google-flights' };
+  const peach = { ...tiger, airline: 'MM' as const };
+  assert.notEqual(getGoogleFlightsUrl(peach), getGoogleFlightsUrl(tiger));
+  assert.throws(() => validateGoogleFlightsUrl(getGoogleFlightsUrl(tiger), peach));
+  assert.equal(searchKey(tiger), '9fb92a72e3504df0c77fadea176098a5345cf2802259a76381cbe1fb1649b576');
+  assert.equal(searchKey(tiger), searchKey({ ...tiger, airline: 'IT' }));
+  assert.notEqual(searchKey(peach), searchKey(tiger));
+});
+
+for (const [airline, name, seller, sellerPriceBlock, expectedTotal] of [
+  ['MM', '樂桃航空', 'Peach Aviation', '$4,910', 4910],
+  ['TR', '酷航', 'Scoot', '含 $77 的手續費\n$2,975', 2975],
+  ['UO', '香港快運航空', 'Hong Kong Express', '含 $220 的信用卡手續費\n$2,050', 2050],
+  ['7C', '濟州航空', 'Jeju Air', '$15,141', 15141],
+] as const) {
+  test(`${airline} requires both selected legs and the airline seller to agree`, () => {
+    const search = { ...input, airline };
+    const observation = fixture();
+    // Synthetic carrier variant of the recorded two-leg Tigerair itinerary.
+    const url = new URL(observation.url);
+    const data = Buffer.from(url.searchParams.get('tfs')!, 'base64url').toString('latin1');
+    url.searchParams.set('tfs', Buffer.from(data.replaceAll('IT', airline), 'latin1').toString('base64url'));
+    observation.url = url.href;
+    observation.text = observation.text.replaceAll('台灣虎航', name).replace('Tigerair Taiwan預訂航空公司\n$16,088', seller + '預訂航空公司\n' + sellerPriceBlock);
+    const result = parseGoogleFlightsObservation(observation, search);
+    assert.equal(result.reference.seller, seller);
+    assert.equal(result.airline, airline);
+    assert.equal(result.totalPrice, expectedTotal);
+    assert.equal(searchKey(result), searchKey({ ...search, provider: 'google-flights' }));
+    assert.throws(() => parseGoogleFlightsObservation(observation, input));
+    assert.throws(() => parseGoogleFlightsObservation({ ...observation, text: observation.text.replace(name, '台灣虎航') }, search));
+    assert.throws(() => parseGoogleFlightsObservation({ ...observation, text: observation.text.replace('透過' + seller, '透過Tigerair Taiwan') }, search));
+  });
+}
+
+test('the included fee and cheaper split-ticket option are never the airline itinerary total', () => {
+  const observation = fixture();
+  const seller = '透過Tigerair Taiwan預訂航空公司';
+  const normal = seller + '\n$16,088\n繼續';
+  for (const disclosure of ['含 $77 的手續費', '含 $220 的信用卡手續費']) {
+    const split = seller + '\n分段購票你必須逐一預訂這趟行程的 2 張機票\n$7,681\n繼續';
+    const fullTrip = seller + '\n' + disclosure + '\n$7,850\n繼續';
+    const parse = (block: string) => parseGoogleFlightsObservation({
+      ...observation, text: observation.text.replace(normal, block),
+    }, input);
+    assert.equal(parse(split + '\n查看其他選項\n' + fullTrip).totalPrice, 7850);
+    assert.throws(() => parse(split));
+    assert.throws(() => parse(seller + '\n' + disclosure + '\n繼續'));
+    assert.throws(() => parse(fullTrip + '\n' + fullTrip));
+  }
+});

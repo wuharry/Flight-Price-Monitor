@@ -39,7 +39,9 @@ async function main() {
     },
   };
   const service = new PriceService(repository, notifier,
-    [new TigerairProvider(), new GoogleFlightsProvider()], config.EMAIL_MODE === 'send');
+    [new TigerairProvider(), new GoogleFlightsProvider({
+      channel: config.BROWSER_CHANNEL, headless: config.BROWSER_HEADLESS === 'true', timeoutMs: config.BROWSER_TIMEOUT_MS,
+    })], config.EMAIL_MODE === 'send');
   const stop = new AbortController();
   const signal = () => stop.abort();
   process.once('SIGINT', signal);

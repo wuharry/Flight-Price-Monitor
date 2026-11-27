@@ -18,6 +18,8 @@ create table if not exists public.watch_rules (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.watch_rules add column if not exists airline text not null default 'IT'
+  check (airline in ('IT', 'MM', 'TR', 'UO', '7C') and (airline = 'IT' or provider = 'google-flights'));
 alter table public.watch_rules add column if not exists currency text not null default 'TWD';
 alter table public.watch_rules add column if not exists new_low_days integer not null default 30;
 

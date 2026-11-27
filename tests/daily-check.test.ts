@@ -432,3 +432,104 @@ test('per-rule leases isolate owner/rule, exclude legacy global runs in both dir
     await release(id,f.alice,competitor); assert.equal(await global(),true);
   } finally {await f.db.close();}
 });
+
+test('home polling schedules eligible users fairly, limits each rule, samples cloud once, and falls back when polling stops', async () => {
+  const f = await database();
+  try {
+    const first = await f.rule(f.alice), second = await f.rule(f.alice);
+    await f.rule(f.bob); await f.service(); await f.enable([emails[0]]);
+    const poll = async () => (await f.db.query<{id:string|null}>('select poll_home_check_job() id')).rows[0].id;
+    const home = await poll();
+    assert.ok(home);
+    assert.equal(await poll(), home, 'a second poll must not reserve another slot');
+    const selected = await f.selected({status:'reserved',jobId:home});
+    assert.ok([first,second].includes(selected));
+    await assert.rejects(f.db.query("select claim_cloud_check_job($1,'wrongWorker')",[home]), /not_claimable/);
+    await f.db.query("select claim_home_check_job($1,'homeRun')",[home]);
+    await assert.rejects(f.db.query("select claim_home_check_job($1,'secondHome')",[home]), /not_claimable/);
+    await f.finish(home,'succeeded');
+    assert.equal(await poll(),null);
+    await f.at(nov2(4,4)); await poll();
+    await f.at(nov2(4,5));
+    const sample = await f.scheduled();
+    assert.equal(sample.status,'reserved');
+    assert.notEqual(await f.selected(sample),selected);
+    await f.finish(sample.jobId!,'succeeded');
+    await poll();
+    assert.equal((await f.scheduled()).status,'home-online');
+    await f.at(nov2(4,11));
+    assert.equal(await poll(),null,'both eligible rules were checked within the hour');
+    await f.at(nov2(7,0));
+    assert.equal((await f.scheduled()).status,'reserved','an offline home must not suppress the next cloud round');
+    await f.asUser(f.alice);
+    await assert.rejects(f.db.query('select poll_home_check_job()'), /permission denied/);
+  } finally { await f.db.close(); }
+});
+
+test('a heartbeat after the recovery delay cannot suppress cloud fallback until a home lookup works', async () => {
+  const f = await database();
+  try {
+    await f.rule(); await f.service(); await f.enable();
+    const sample = await f.scheduled();
+    await f.finish(sample.jobId!, 'succeeded');
+    const poll = async () => (await f.db.query<{ id: string | null }>('select poll_home_check_job() id')).rows[0].id;
+    await f.at(nov2(4, 6)); await f.rule();
+    const failed = await poll();
+    await f.db.query("select claim_home_check_job($1,'firstHome')", [failed]);
+    await f.db.query("select finish_cloud_check_job($1,'firstHome','failed',null,null,'query-or-notification-failed','not-triggered')", [failed]);
+    await f.at(nov2(4, 37));
+    assert.equal(await poll(), null);
+    const backup = await f.scheduled();
+    assert.equal(backup.status, 'reserved');
+    await f.finish(backup.jobId!, 'succeeded');
+    await f.at(nov2(5, 8));
+    const recovered = await poll();
+    assert.ok(recovered);
+    await f.db.query("select claim_home_check_job($1,'recoveredHome')", [recovered]);
+    await f.db.query("select finish_cloud_check_job($1,'recoveredHome','succeeded',10000,'TWD',null,'not-triggered')", [recovered]);
+    assert.equal((await f.scheduled()).status, 'home-online');
+  } finally { await f.db.close(); }
+});
+
+test('manual pickup and cloud takeover are mutually exclusive; a stale worker cannot record or resolve a recipient', async () => {
+  const f = await database();
+  try {
+    const id = await f.rule(); await f.service();
+    const poll = () => f.db.query('select poll_home_check_job()');
+    await poll(); // No scheduled work enabled. Manual checks can still use this worker.
+    const first = await f.manual(id);
+    assert.equal((first as Reservation & {executor:string}).executor,'home');
+    const route = async (jobId:string) => (await f.db.query<{cloud:boolean}>('select route_unclaimed_home_job($1) cloud',[jobId])).rows[0].cloud;
+    assert.equal(await route(first.jobId!),true);
+    await assert.rejects(f.db.query("select claim_home_check_job($1,'lateHome')",[first.jobId]),/not_claimable/);
+    await f.db.query("select claim_cloud_check_job($1,'cloudRun')",[first.jobId]); await f.finish(first.jobId!,'succeeded');
+    await f.at(nov2(5)); await poll();
+    const next=await f.manual(id);
+    await f.db.query("select claim_home_check_job($1,'pickedUp')",[next.jobId]);
+    assert.equal(await route(next.jobId!),false);
+    assert.equal((await f.db.query<{recipient:string}>("select claimed_monitor_recipient($1,'pickedUp',$2,$3) recipient",[next.jobId,id,f.alice])).rows[0].recipient,emails[0]);
+    await f.at(nov2(5,11));
+    await assert.rejects(f.db.query("select claimed_monitor_recipient($1,'pickedUp',$2,$3)",[next.jobId,id,f.alice]), /not_running/);
+    await assert.rejects(f.db.query("select record_claimed_price_check($1,'pickedUp',$2,$3,null)",[next.jobId,f.alice,{watchRuleId:id}]), /not_running/);
+  } finally { await f.db.close(); }
+});
+
+for (const [error, pause] of [['query-or-notification-failed',false], ['source-rate-limited',true], ['source-blocked',true]] as const) {
+  test('shared routing after a home failure: ' + error, async () => {
+    const f=await database();
+    try {
+      const rule=await f.rule(); await f.service(); await f.enable([emails[0]]);
+      const home=(await f.db.query<{id:string}>('select poll_home_check_job() id')).rows[0].id;
+      await f.db.query("select claim_home_check_job($1,'home')",[home]);
+      await f.db.query("select finish_cloud_check_job($1,'home','failed',null,null,$2,'not-triggered')",[home,error]);
+      assert.equal((await f.db.query<{id:null}>('select poll_home_check_job() id')).rows[0].id,null);
+      if (pause) {
+        assert.equal((await f.scheduled()).status,'source-paused');
+        await assert.rejects(f.manual(rule),/source_paused/);
+      } else {
+        const manual=await f.manual(rule);
+        assert.equal((manual as Reservation & {executor:string}).executor,'cloud');
+      }
+    } finally { await f.db.close(); }
+  });
+}

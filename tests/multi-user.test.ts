@@ -25,7 +25,12 @@ test('multi-user RLS blocks cross-user CRUD, history, alerts, forged owners and 
     await assert.rejects(db.query('select acquire_monitor_lock($1)', [randomUUID()]), /permission denied/);
     await assert.rejects(db.query('select monitor_recipient($1,$2)', [a,alice]), /permission denied/);
     await assert.rejects(db.query("update watch_rules set adults=0 where id=$1", [a]), /Invalid monitoring/);
-    for (let i = 0; i < 9; i++) await insert(alice);
+    assert.equal((await db.query<{airline:string}>('select airline from watch_rules where id=$1', [a])).rows[0].airline, 'IT');
+    await assert.rejects(db.query("update watch_rules set airline='7C' where id=$1", [a]), /check constraint/);
+    const googleRule = (await db.query<{id:string}>("insert into watch_rules(user_id,provider,airline,origin,destination,departure_date) values ($1,'google-flights','7C','TPE','ICN',current_date+30) returning id", [alice])).rows[0].id;
+    await db.query("update watch_rules set airline='TR' where id=$1", [googleRule]);
+    await assert.rejects(db.query("update watch_rules set airline='XX' where id=$1", [googleRule]), /check constraint/);
+    for (let i = 0; i < 8; i++) await insert(alice);
     await assert.rejects(insert(alice), /at most 10/);
     await asUser(bob);
     const b = (await insert(bob)).rows[0].id;

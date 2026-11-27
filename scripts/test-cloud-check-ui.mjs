@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from '../web/cloud-check-ui.js';
+import { blocksManualCheck, checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from '../web/cloud-check-ui.js';
 
 const now = Date.parse('2026-10-18T12:00:00Z');
 const rule = { provider: 'google-flights', enabled: true, departure_date: '2027-02-10' };
@@ -42,6 +42,15 @@ test('the UI retains the server-selected attempts per rule without inferring fre
     assert.equal(schedulePresentation(status).checksPerRulePerDay, checksPerRulePerDay);
     assert.equal(isRuleScheduled(rule, status, '2026-10-18'), true);
   }
+});
+
+test('home, offline and paused routing each show the relevant schedule', () => {
+  const online = { ...schedule, homeOnline:true };
+  assert.match(schedulePresentation(online).title,/家用電腦/);
+  assert.match(savedRuleMessage(rule,online,'2026-10-18'),/家用電腦/);
+  assert.match(schedulePresentation({ ...online,homeOnline:false }).title,/雲端備援/);
+  assert.equal(schedulePresentation({ ...online,sourcePaused:true }).mode,'paused');
+  assert.match(jobPresentation({ ...activeJob,executor:'home' },now).title,/家用電腦/);
 });
 
 test('six rounds show every start time, the cutoff for same-day scheduling and the 31-day total', () => {
@@ -100,12 +109,21 @@ test('active status requires an unexpired lease and expired jobs do not promise 
   assert.match(jobPresentation(activeJob, now).detail, /關閉網頁/);
 });
 
+test('while the home worker checks one rule a manual request on a different rule can use cloud fallback', () => {
+  const job = { ...activeJob, executor: 'home', trigger_source: 'scheduled', watch_rule_id: 'a' };
+  assert.equal(blocksManualCheck([job], 'a', now), true);
+  assert.equal(blocksManualCheck([job], 'b', now), false);
+  assert.equal(blocksManualCheck([{ ...job, trigger_source: 'manual' }], 'b', now), true);
+});
+
 test('preview never claims a message was sent and accepted never claims inbox delivery', () => {
   const done = { status: 'succeeded', total_price: 16088, currency: 'TWD' };
   assert.match(jobPresentation({ ...done, email_status: 'preview' }).detail, /沒有寄出/);
   assert.match(jobPresentation({ ...done, email_status: 'not-triggered' }).detail, /沒有寄出/);
   assert.match(jobPresentation({ ...done, email_status: 'accepted' }).detail, /不代表已送達/);
   assert.match(jobPresentation(done).title, /16,088/);
+  const previous = { ...done, started_at: '2027-01-01T12:00:00Z' };
+  assert.match(jobPresentation(previous, now, { rule: { updated_at: '2027-01-02T00:00:00Z' } }).title, /先前查價/);
 });
 
 test('server error codes get useful messages while arbitrary text is never reflected', () => {
@@ -120,7 +138,7 @@ test('a missing Google reference quote explains the unchanged itinerary and make
   const job = { status: 'failed', error_code: 'no-matching-itinerary', email_status: 'not-triggered' };
   const view = jobPresentation(job, now);
   assert.equal(view.tone, 'error');
-  assert.match(view.detail, /Google Flights 目前找不到指定日期／條件的虎航直飛報價/);
+  assert.match(view.detail, /Google Flights 目前找不到指定航空公司、日期與航線的直飛報價/);
   assert.match(view.detail, /未取得或記錄票價/);
   assert.match(view.detail, /未依此次報價產生新的通知/);
   assert.doesNotMatch(view.detail, /確定沒有航班|完全不會寄信|沒有寄信/);

@@ -7,30 +7,37 @@ import assert from 'node:assert/strict';
 const built = spawnSync(process.execPath, ['scripts/build-web.mjs'], { env: { ...process.env, SUPABASE_URL: 'https://testproject.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test_only' }, encoding: 'utf8' });
 assert.equal(built.status, 0, built.stderr);
 const files = { '/': ['index.html','text/html'], '/app.js': ['app.js','text/javascript'], '/style.css': ['style.css','text/css'] };
-const server = createServer(async (req,res) => { const file = files[req.url]; if (!file) {res.writeHead(404);res.end();return;} res.setHeader('Content-Type',file[1]);res.end(await readFile('web-dist/'+file[0])); });
+const server = createServer(async (req,res) => { const file = files[req.url] || (/^\/app\.[a-f0-9]{16}\.js$/.test(req.url) ? [req.url.slice(1), 'text/javascript'] : null); if (!file) {res.writeHead(404);res.end();return;} res.setHeader('Content-Type',file[1]);res.end(await readFile('web-dist/'+file[0])); });
 await new Promise(r => server.listen(0,'127.0.0.1',r));
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || (process.platform === 'darwin' ? 'chrome' : 'msedge'), headless: true });
 try {
  const page = await browser.newPage({viewport:{width:1280,height:900}}); const errors=[]; page.on('pageerror',e=>errors.push(e.message));
  const user={id:'10000000-0000-4000-8000-000000000001',email:'first-user@example.com',aud:'authenticated',role:'authenticated',email_confirmed_at:new Date().toISOString(),app_metadata:{},user_metadata:{},created_at:new Date().toISOString()};
  const access=['e30',Buffer.from(JSON.stringify({sub:user.id,exp:Math.floor(Date.now()/1000)+3600,role:'authenticated'})).toString('base64url'),'test'].join('.');
- let rules=[];
+ let rules=[], historyRows=[];
  await page.route('https://testproject.supabase.co/**',async route=>{
   const req=route.request(),url=new URL(req.url());let data={};
   if(url.pathname==='/auth/v1/token') data={access_token:access,refresh_token:'test-refresh',token_type:'bearer',expires_in:3600,user};
   else if(url.pathname==='/auth/v1/user') data=user;
   else if(url.pathname==='/auth/v1/logout') data={};
+  else if(url.pathname==='/rest/v1/rpc/get_cloud_schedule_status') data={
+   enabled:true,eligible:true,homeOnline:true,timeZone:'Asia/Taipei',roundMinutes:20,
+   roundStarts:['08:00','11:00','14:00','17:00','20:00','23:00'],checksPerRulePerDay:6,scheduledDailyLimit:30,manualDailyLimit:2
+  };
   else if(url.pathname==='/rest/v1/watch_rules') {
    if(req.method()==='POST'){const b=req.postDataJSON();rules.push({...b,id:'20000000-0000-4000-8000-000000000002',created_at:new Date().toISOString()});data={id:rules[0].id};}
    else if(req.method()==='PATCH'){Object.assign(rules[0],req.postDataJSON());data={id:rules[0].id};}
    else data=rules;
-  } else if(url.pathname==='/rest/v1/price_history' || url.pathname==='/rest/v1/cloud_check_jobs')data=[];
+  } else if(url.pathname==='/rest/v1/price_history') data=historyRows;
+  else if(url.pathname==='/rest/v1/cloud_check_jobs') data=[];
   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
  });
  await page.goto('http://127.0.0.1:'+server.address().port+'/');
  await mkdir('artifacts/website',{recursive:true});await page.screenshot({path:'artifacts/website/login.png',fullPage:true});
  await page.locator('#login-email').fill(user.email);await page.locator('#login-password').fill('test-password-only');await page.locator('#login').click();
  await page.locator('#dashboard').waitFor({state:'visible'});
+ await page.locator('#schedule-title').filter({hasText:'家用電腦優先查價'}).waitFor();
+ assert.match(await page.locator('#enabled-help').innerText(), /每小時一次/);
  await page.locator('[name=departure_date]').fill('2027-02-10');await page.locator('[name=target_price]').fill('6500');
  await page.getByRole('button',{name:'儲存行程',exact:true}).click();
  assert.equal(rules.length,0,'Round trips require a return date');
@@ -45,7 +52,7 @@ try {
  await page.getByRole('button',{name:'儲存行程',exact:true}).click();await page.locator('.watch').waitFor();
  assert.equal(rules[0].user_id,user.id);
  assert.equal(rules[0].provider,'google-flights');
- const booking=new URL(await page.locator('.airline-link-btn').getAttribute('href'));
+ const booking=new URL(await page.locator('.watch .airline-link-btn').getAttribute('href'));
  assert.equal(booking.searchParams.get('returnDate'),'2027-02-14');
  assert.equal(booking.searchParams.get('adult'),'2');
  assert.equal(booking.searchParams.get('outbound'),'TPE-NRT');
@@ -61,10 +68,23 @@ try {
   page.getByRole('button',{name:'儲存行程',exact:true}).click(),
  ]);
  assert.equal(rules[0].enabled,false,'Saving must preserve paused state');
+ // The first persisted quote predates the airline field. Editing to Peach must preserve its attribution.
+ historyRows=[{watch_rule_id:rules[0].id,currency:'TWD',price:5000,checked_at:new Date().toISOString(),result:{
+   provider:'google-flights',origin:'TPE',destination:'NRT',departureDate:'2027-02-10',returnDate:'2027-02-14',
+   adults:2,bookingUrl:'https://www.google.com/travel/flights/booking?tfs=oldTigerair'
+ }}];
+ await page.locator('select[name=airline]').selectOption('MM');
+ await page.getByRole('button',{name:'儲存行程',exact:true}).click();
+ await page.locator('.watch-source').filter({hasText:'樂桃航空'}).waitFor();
+ assert.equal(rules[0].airline,'MM');
+ assert.match(await page.locator('.history-source').textContent(),/虎航參考價/);
+ assert.equal(new URL(await page.locator('.watch .airline-link-btn').getAttribute('href')).hostname,'www.flypeach.com');
+ await page.getByRole('button',{name:'編輯',exact:true}).click();
+ assert.equal(await page.locator('select[name=airline]').inputValue(),'MM');
  await page.screenshot({path:'artifacts/website/dashboard.png',fullPage:true});
  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'));
  await page.screenshot({path:'artifacts/website/mobile.png',fullPage:true});
  await page.locator('#logout').click();await page.locator('#auth').waitFor({state:'visible'});
  assert.equal(await page.locator('.watch').count(),0);assert.deepEqual(errors,[]);
- console.log('PASS: login, required return date, trip toggles, duration shortcuts, booking parameters, owned rule, edit date limits, pause/save consistency, empty history, logout, mobile layout. Supabase HTTP mocked; no live email sent.');
+ console.log('PASS: login, required return date, trip toggles, duration shortcuts, booking parameters, owned rule, edit date limits, pause/save consistency, airline edit, historical quote attribution, logout, mobile layout. Supabase HTTP mocked; no live email sent.');
 } finally {await browser.close();await new Promise(r=>server.close(r));}

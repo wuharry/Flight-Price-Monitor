@@ -6,6 +6,7 @@ export interface CloudCheckDependencies {
   getUser(token: string): Promise<{ data: { user: User | null }; error: unknown }>;
   rpc(name: string, args: Record<string, unknown>): PromiseLike<RpcResult>;
   fetch: typeof fetch;
+  waitForHomePickup?: () => Promise<void>;
   actorId: string;
   actorToken: string;
   actorBuild: string;
@@ -14,7 +15,7 @@ export interface CloudCheckDependencies {
 }
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const reservationErrors: Record<string, number> = {
-  cloud_check_not_allowed: 403, cloud_check_busy: 409, cloud_check_cooldown: 429,
+  cloud_check_not_allowed: 403, cloud_check_busy: 409, cloud_check_cooldown: 429, cloud_check_source_paused: 429,
   cloud_check_daily_limit: 429, cloud_check_monthly_limit: 429,
 };
 
@@ -62,10 +63,17 @@ export function createCloudCheckHandler(deps: CloudCheckDependencies) {
         const code = Object.keys(reservationErrors).find(value => reservation.error!.message === value);
         return response(code ? reservationErrors[code] : 503, { error: code ?? 'cloud_check_unavailable' });
       }
-      const job = reservation.data as { jobId?: unknown; status?: unknown; expiresAt?: unknown; remainingToday?: unknown; remainingMonth?: unknown } | null;
+      const job = reservation.data as { jobId?: unknown; executor?: unknown; status?: unknown; expiresAt?: unknown; remainingToday?: unknown; remainingMonth?: unknown } | null;
       if (!job || typeof job.jobId !== 'string' || !uuidPattern.test(job.jobId)) return response(503, { error: 'cloud_check_unavailable' });
       const accepted = { jobId: job.jobId, status: 'reserved', expiresAt: job.expiresAt,
         remainingToday: job.remainingToday, remainingMonth: job.remainingMonth };
+      if (job.executor === 'home') {
+        // Give an idle Docker worker one poll cycle. A lost RPC response must never dispatch twice.
+        await (deps.waitForHomePickup?.() ?? new Promise(resolve => setTimeout(resolve, 18000)));
+        const routed = await deps.rpc('route_unclaimed_home_job', { p_job_id: job.jobId });
+        if (routed.error || typeof routed.data !== 'boolean') return response(202, { ...accepted, dispatch: 'unconfirmed' });
+        if (!routed.data) return response(202, { ...accepted, dispatch: 'home' });
+      }
       // Exactly one dispatch attempt. The reservation is never refunded, even on uncertainty.
       let started: Response;
       try {

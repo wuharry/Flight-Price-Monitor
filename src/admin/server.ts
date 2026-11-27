@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { parse } from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { airlines } from '../airlines.js';
 import { watchRuleSchema } from '../validation.js';
 
 const keys = ['PROJECT_ID', 'REGION', 'STORAGE', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'RESEND_API_KEY', 'NOTIFICATION_FROM_EMAIL', 'NOTIFICATION_TO_EMAIL', 'EMAIL_MODE'] as const;
@@ -54,7 +55,9 @@ export async function startAdmin(root = process.cwd(), port = 4317) {
     if (req.headers.host !== host) return reply(403, { error: 'Host rejected' });
     if (req.url === '/' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(await readUi()); return;
+      const googleOptions = Object.entries(airlines).map(([code, airline]) =>
+        `<option value="${code}">${airline.name}（Google Flights）</option>`).join('');
+      res.end((await readUi()).replace('<!-- google-airlines -->', googleOptions)); return;
     }
     if (req.headers.authorization !== `Bearer ${token}` || (req.headers.origin && req.headers.origin !== `http://${host}`)) return reply(403, { error: '請使用啟動時顯示的完整網址開啟管理頁' });
     const mutation = req.method === 'POST';
@@ -87,13 +90,14 @@ export async function startAdmin(root = process.cwd(), port = 4317) {
         if (env.STORAGE !== 'supabase') return reply(200, { storage: 'local', rules: await localRules(env) });
         const { data, error } = await client(env).from('watch_rules').select('*').order('created_at', { ascending: false }).limit(500);
         if (error) throw new Error('Supabase 讀取失敗，請確認網址、key 與 schema.sql');
-        return reply(200, { storage: 'supabase', rules: (data || []).map(r => ({ id: r.id, provider: r.provider, origin: r.origin, destination: r.destination, departureDate: r.departure_date, returnDate: r.return_date, adults: r.adults, targetPrice: r.target_price, notifyNewLow: r.notify_new_low, newLowDays: r.new_low_days, dropAmount: r.drop_amount, dropPercent: r.drop_percent, enabled: r.enabled, currency: r.currency })) });
+        return reply(200, { storage: 'supabase', rules: (data || []).map(r => ({ id: r.id, provider: r.provider, airline: r.airline, origin: r.origin, destination: r.destination, departureDate: r.departure_date, returnDate: r.return_date, adults: r.adults, targetPrice: r.target_price, notifyNewLow: r.notify_new_low, newLowDays: r.new_low_days, dropAmount: r.drop_amount, dropPercent: r.drop_percent, enabled: r.enabled, currency: r.currency })) });
       }
       if (req.url === '/api/rules' && mutation) {
-        const rule = watchRuleSchema.parse({ ...body, id: body.id || randomUUID(), provider: 'tigerair', currency: 'TWD' });
+        const provider = z.enum(['tigerair', 'google-flights']).default('tigerair').parse(body.provider);
+        const rule = watchRuleSchema.parse({ ...body, id: body.id || randomUUID(), provider, currency: 'TWD' });
         z.string().uuid().parse(rule.id);
         if (env.STORAGE === 'supabase') {
-          const { error } = await client(env).from('watch_rules').upsert({ id: rule.id, provider: rule.provider, origin: rule.origin, destination: rule.destination, departure_date: rule.departureDate, return_date: rule.returnDate || null, adults: rule.adults, currency: rule.currency, target_price: rule.targetPrice ?? null, notify_new_low: rule.notifyNewLow, new_low_days: rule.newLowDays, drop_amount: rule.dropAmount ?? null, drop_percent: rule.dropPercent ?? null, enabled: rule.enabled, updated_at: new Date().toISOString() });
+          const { error } = await client(env).from('watch_rules').upsert({ id: rule.id, provider: rule.provider, airline: rule.airline ?? 'IT', origin: rule.origin, destination: rule.destination, departure_date: rule.departureDate, return_date: rule.returnDate || null, adults: rule.adults, currency: rule.currency, target_price: rule.targetPrice ?? null, notify_new_low: rule.notifyNewLow, new_low_days: rule.newLowDays, drop_amount: rule.dropAmount ?? null, drop_percent: rule.dropPercent ?? null, enabled: rule.enabled, updated_at: new Date().toISOString() });
           if (error) throw new Error('Supabase 儲存失敗，請確認 key 權限與資料表');
         } else {
           const rules = await localRules(env);

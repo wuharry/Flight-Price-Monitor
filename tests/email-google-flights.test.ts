@@ -48,6 +48,16 @@ test('Google email identifies the reference price without inventing tax or fare-
   assert.doesNotMatch(message.html, />前往航空公司查詢</);
 });
 
+test('a Scoot notification identifies its own carrier and seller', () => {
+  const item = alert();
+  item.payload.result = { ...quote, airline: 'TR', priceBasis: 'google-flights-airline-reference-including-tax-v1',
+    reference: { ...quote.reference, seller: 'Scoot' } };
+  const message = renderEmail(item);
+  assert.match(message.subject, /酷航參考價/);
+  assert.match(message.text, /seller.*Scoot/);
+  assert.doesNotMatch(message.text, /虎航|tigerLight|Tigerair/i);
+});
+
 test('Google email uses requested dates and displayed clock labels without fake timestamps or flight numbers', () => {
   const { text } = renderEmail(alert());
   assert.match(text, /2027-02-10 TPE → NRT；出發 1:30 PM／抵達 5:30 PM/);

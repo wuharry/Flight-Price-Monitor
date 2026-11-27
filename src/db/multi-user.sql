@@ -38,8 +38,8 @@ create trigger validate_user_rule before insert or update on public.watch_rules 
 -- Exact column grants prevent browser writes to ownership on update or server-managed fields.
 revoke all on public.watch_rules, public.price_history, public.alerts, public.monitor_locks from anon, authenticated;
 grant select, delete on public.watch_rules to authenticated;
-grant insert (user_id, provider, origin, destination, departure_date, return_date, adults, currency, target_price, notify_new_low, new_low_days, drop_amount, drop_percent, enabled) on public.watch_rules to authenticated;
-grant update (origin, destination, departure_date, return_date, adults, target_price, notify_new_low, new_low_days, drop_amount, drop_percent, enabled) on public.watch_rules to authenticated;
+grant insert (user_id, provider, airline, origin, destination, departure_date, return_date, adults, currency, target_price, notify_new_low, new_low_days, drop_amount, drop_percent, enabled) on public.watch_rules to authenticated;
+grant update (airline, origin, destination, departure_date, return_date, adults, target_price, notify_new_low, new_low_days, drop_amount, drop_percent, enabled) on public.watch_rules to authenticated;
 grant select on public.price_history to authenticated;
 grant select (id, watch_rule_id, price, type, status, created_at, sent_at) on public.alerts to authenticated;
 drop policy if exists own_rules on public.watch_rules;

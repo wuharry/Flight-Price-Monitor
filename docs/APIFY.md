@@ -6,7 +6,7 @@
 
 網站使用者的單次查價與每日排程部署，另見 [叔叔使用的雲端網站](CLOUD-WEBSITE.md)。2026-10-19 原手動網站流程已完成查價、結果回寫與 Gmail SMTP 接受驗證。同日約 07:32（Asia/Taipei），早晚原生排程已啟用並成功執行一次，資料庫回寫核對通過，完整實測紀錄見該文件。
 
-報價來自未登入的 Google Flights，僅接受所選直飛台灣虎航行程中 `Tigerair Taiwan` 航空公司的含稅參考總價。這不是虎航 API，也未驗證 tigerLight、行李或付款手續費；Google 合作夥伴資訊可能有最多 24 小時延遲。Google 頁面未獨立驗證年份，請在訂票頁核對完整日期。這個價格來源的歷史與虎航官網歷史分開計算。
+報價來自未登入的 Google Flights，每條規則只接受所選航空公司直飛且由該公司售票的含稅參考總價。查詢條件裡的 `airline` 可填 IT、MM、TR、UO 或 7C，省略時使用虎航。行李與付款條件請在結帳時確認。Google 合作夥伴資訊可能有最多 24 小時延遲。Google 頁面未獨立驗證年份，請在訂票頁核對完整日期。這個價格來源的歷史與虎航官網歷史分開計算。
 
 ## 免費額度與費用限制
 
@@ -19,6 +19,8 @@
 官方說明：[Apify Pricing](https://apify.com/pricing)、[Actor 執行](https://docs.apify.com/platform/actors/running)、[環境變數與 Secret](https://docs.apify.com/actors/development/programming-interface/environment-variables)。
 
 ## 部署
+
+已有網站升級時，先依序套用 `src/db/schema.sql`、`src/db/multi-user.sql`、`src/db/cloud-check.sql`、`src/db/daily-check.sql`。建置新版 Actor，將網站手動查價與 Apify 排程固定到新版 build，部署新版 cloud-check Edge Function，更新其餘在用的 worker，再發布網站。家機設定見 [家用 Docker 與雲端備援](../README.md#家用-docker-與雲端備援)。
 
 原始碼入口是 `src/apify/main.ts`，部署描述是 `.actor/actor.json`。以此儲存庫作為建置來源，或執行 `pnpm build:apify`，使用 `artifacts/apify-deploy/` 內的 ESM bundle 與部署檔。Dockerfile 使用固定版本的 Playwright 映像；執行相依包含 `apify`、`playwright-core`、`nodemailer`、`zod`、`dotenv`。儲存庫建置使用 lockfile；bundle 部署固定上述直接相依版本，間接相依由 npm 解析。第三方授權保留在儲存庫的 notice 檔及部署 bundle 開頭。
 

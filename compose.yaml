@@ -1,0 +1,12 @@
+services:
+  home-worker:
+    build: .
+    command: ["node", "dist/src/home-worker.js"]
+    restart: unless-stopped
+    stop_grace_period: 2m
+    shm_size: 512mb
+    env_file: ${HOME_WORKER_ENV_FILE:-.env.home}
+    environment:
+      STORAGE: supabase
+      BROWSER_CHANNEL: chromium
+      DESKTOP_NOTIFY: "false"

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; img-src 'self' data:; base-uri 'self'; form-action 'self'; object-src 'none'">
-  <title>Flight Monitor｜虎航雲端查價</title>
+  <title>Flight Monitor｜廉航雲端查價</title>
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -15,7 +15,7 @@
         <span class="brand-icon">✈</span>
         <span class="brand-name">Flight Monitor</span>
       </a>
-      <span class="brand-tagline">虎航雲端查價</span>
+      <span class="brand-tagline">廉航雲端查價</span>
     </div>
     <div id="account" hidden>
       <div class="user-pill">
@@ -34,7 +34,7 @@
       <div class="hero-card">
         <div class="hero-badge">
           <span class="badge-dot"></span>
-          <span>台灣虎航直飛參考價 · 雲端查價與通知</span>
+          <span>廉價航空直飛參考價 · 雲端查價與通知</span>
         </div>
         <h1>想出國走走？<br><span class="highlight">等一個心動好價格。</span></h1>
         <p class="intro">填好想去的地方、日期與預算，啟用並儲存行程。帳號獲邀且雲端服務啟用後，雲端每天固定時段輪流查價，符合條件時寄信，電腦不必一直開著；也能按「立即查價」先查一次。</p>
@@ -202,6 +202,11 @@
               </div>
             </div>
 
+            <label class="form-row">
+              <span class="label-text">航空公司</span>
+              <select name="airline" required></select>
+            </label>
+
             <!-- Route Selector -->
             <div class="form-row">
               <div class="airport-inputs-grid">
@@ -334,7 +339,7 @@
               <button type="submit" id="save-rule-btn">儲存行程</button>
               <button id="reset-rule" type="button" class="secondary">新增另一條</button>
             </div>
-            <p class="muted small pricing-disclaimer">💡 新行程使用 Google Flights 顯示的虎航含稅參考總價，僅代表這次選取的行程，並非所有航班的最低價。來源資料可能延遲最多 24 小時，票種與行李內容未經確認；付款前請至虎航官網確認實際票價。</p>
+            <p class="muted small pricing-disclaimer">💡 每條行程追蹤一家航空公司的直飛航班。Google Flights 顯示所選航班的含稅參考總價，資料可能延遲最多 24 小時。付款前請至航空公司官網確認票價、票種及行李。</p>
           </form>
         </section>
       </div>
@@ -367,7 +372,7 @@
   <footer>
     <div class="footer-inner">
       <p><a class="airline-link-btn" href="./flight-monitor-guide.pdf" download="Flight-Monitor-操作手冊.pdf">下載操作手冊（PDF）</a></p>
-      <p>Flight Monitor 虎航機票雷達 · 價格與座位以台灣虎航官方結帳頁面為準</p>
+      <p>Flight Monitor 廉航機票雷達 · 價格與座位以航空公司結帳頁面為準</p>
     </div>
   </footer>
 

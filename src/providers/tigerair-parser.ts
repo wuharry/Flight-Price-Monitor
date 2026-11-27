@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { FlightLeg, FlightPriceResult, FlightSearch } from '../types/index.js';
-import { priceBasis, searchSchema } from '../validation.js';
+import { priceBasis, tigerairSearchSchema } from '../validation.js';
 import { getBookingUrl } from './tigerair-url.js';
 
 const amount = z.number().finite().nonnegative();
@@ -31,7 +31,7 @@ const resultSchema = z.object({
 export const money = (value: number) => Math.round(value * 100) / 100;
 
 export function parseTigerairResponse(body: unknown, search: FlightSearch, checkedAt = new Date().toISOString()): FlightPriceResult {
-  const input = searchSchema.parse(search);
+  const input = tigerairSearchSchema.parse(search);
   if (body && typeof body === 'object' && 'errors' in body &&
       Array.isArray(body.errors) && body.errors.length) throw new Error('Tigerair GraphQL returned errors');
   const parsed = resultSchema.safeParse(body);

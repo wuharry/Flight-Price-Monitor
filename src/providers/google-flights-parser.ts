@@ -1,5 +1,6 @@
 import type { FlightSearch, GoogleFlightsLeg, GoogleFlightsPriceResult } from '../types/index.js';
-import { googleFlightsPriceBasis, searchSchema } from '../validation.js';
+import { googleCarrierPatterns } from '../airlines.js';
+import { referencePriceBasis, searchSchema } from '../validation.js';
 import { validateGoogleFlightsUrl } from './google-flights-url.js';
 
 export function googleFlightsPageBarrier(text: string, rawUrl: string): 'captcha' | 'consent' | null {
@@ -12,7 +13,6 @@ export function googleFlightsPageBarrier(text: string, rawUrl: string): 'captcha
 const normalize = (text: string) => text.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\r/g, '');
 const dateLabel = /^(\d{1,2})月(\d{1,2})日(?:週[一二三四五六日天])?$/;
 const timeLabel = /^(?:(?:上午|下午|凌晨|清晨|中午|晚上)\s*)?\d{1,2}:\d{2}(?:\s*\+\d)?$/;
-const carrierLabel = /^(?:(?:台灣|臺灣|台湾)虎航|Tigerair Taiwan)$/;
 export interface GoogleFlightsObservation {
   url: string;
   text: string;
@@ -42,11 +42,19 @@ export function parseGoogleFlightsObservation(observation: GoogleFlightsObservat
   const bookingStart = lines.indexOf('預訂選項'), bookingEnd = adultTotalPositions[0];
   if (bookingStart < 0 || bookingEnd <= bookingStart) reject('booking section missing');
   const bookingLines = lines.slice(bookingStart + 1, bookingEnd);
-  const sellerPositions = bookingLines.flatMap((line, index) => line === '透過Tigerair Taiwan預訂航空公司' ? [index] : []);
-  if (sellerPositions.length !== 1) reject('unique Tigerair airline seller missing');
+  const airline = input.airline ?? 'IT';
+  const carrier = googleCarrierPatterns(airline);
+  // A carrier can also sell the legs as two separate tickets. Compare only the single-booking total.
+  const sellerPositions = bookingLines.flatMap((line, index) => {
+    const splitTickets = bookingLines[index + 1]?.startsWith('分段購票');
+    return carrier.seller.test(line) && !splitTickets ? [index] : [];
+  });
+  if (sellerPositions.length !== 1) reject('unique matching airline seller missing');
   const sellerIndex = sellerPositions[0];
-  const amount = /^(?:NT\s*\$|NT＄|TWD|\$)\s*(\d{1,3}(?:,\d{3})*|\d+)(?:\.00)?$/.exec(bookingLines[sellerIndex + 1] ?? '');
-  if (!amount || bookingLines[sellerIndex + 2] !== '繼續') reject('seller price block incomplete');
+  const includedFee = /^含\s*(?:NT\s*)?\$[\d,]+\s*的(?:信用卡)?手續費$/.test(bookingLines[sellerIndex + 1]);
+  const priceIndex = sellerIndex + (includedFee ? 2 : 1);
+  const amount = /^(?:NT\s*\$|NT＄|TWD|\$)\s*(\d{1,3}(?:,\d{3})*|\d+)(?:\.00)?$/.exec(bookingLines[priceIndex] ?? '');
+  if (!amount || bookingLines[priceIndex + 1] !== '繼續') reject('seller price block incomplete');
   const totalPrice = Number(amount![1].replace(/,/g, ''));
   if (!Number.isSafeInteger(totalPrice) || totalPrice <= 0) reject('invalid reference total');
   const selectedStart = lines.indexOf('已選取的航班');
@@ -62,19 +70,19 @@ export function parseGoogleFlightsObservation(observation: GoogleFlightsObservat
     if (Number(date[1]) !== Number(request.date.slice(5, 7)) || Number(date[2]) !== Number(request.date.slice(8, 10))) reject('selected date mismatch');
     const route = new RegExp('^' + request.origin + '\\s*[–—-]\\s*' + request.destination + '$');
     if (part.filter(line => route.test(line)).length !== 1) reject('selected route mismatch');
-    if (part.filter(line => carrierLabel.test(line)).length !== 1 || part.filter(line => line === '直達').length !== 1) reject('selected carrier or direct flight mismatch');
+    if (part.filter(line => carrier.leg.test(line)).length !== 1 || part.filter(line => line === '直達').length !== 1) reject('selected carrier or direct flight mismatch');
     const times = part.filter(line => timeLabel.test(line));
     if (times.length !== 2) reject('selected time labels missing');
-    const flightNumbers = part.filter(line => /^IT\s*\d{1,4}$/.test(line));
-    if (flightNumbers.length > 1) reject('ambiguous flight number');
+    const flightNumbers = part.filter(line => /^[A-Z0-9]{2}\s*\d{1,4}$/.test(line));
+    if (flightNumbers.length > 1 || flightNumbers.some(label => !label.startsWith(airline))) reject('flight number mismatch');
     return { origin: request.origin, destination: request.destination, requestedDate: request.date,
       displayedDate: part[0], departureTimeLabel: times[0], arrivalTimeLabel: times[1],
       departureTime: null, arrivalTime: null, flightNumber: flightNumbers[0]?.replace(/\s/g, '') ?? null,
       fare: null, tax: null, total: null };
   });
-  return { ...input, provider: 'google-flights', priceBasis: googleFlightsPriceBasis,
+  return { ...input, provider: 'google-flights', priceBasis: referencePriceBasis(airline),
     totalPrice, outboundPrice: null, ...(input.returnDate ? { inboundPrice: null } : {}), taxAndFees: null,
     checkedAt: observation.checkedAt, bookingUrl: observation.url, legs,
-    reference: { source: 'google-flights', seller: 'Tigerair Taiwan', taxInclusive: true,
+    reference: { source: 'google-flights', seller: carrier.seller.exec(bookingLines[sellerIndex])![1], taxInclusive: true,
       fareFamily: null, yearVerifiedFromDom: false, sourceDataMaxAgeHours: 24, selectedItineraryOnly: true } };
 }

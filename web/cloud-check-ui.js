@@ -22,7 +22,8 @@ export function normalizeScheduleStatus(value) {
     candidate.roundStarts.length === starts.length && candidate.roundStarts.every((start, index) => starts[index] === start));
   if (!schedule || !Number.isInteger(value.checksPerRulePerDay) || value.checksPerRulePerDay < 1 ||
       value.checksPerRulePerDay > schedule.roundStarts.length) return null;
-  return { enabled: value.enabled, eligible: value.eligible, timeZone: value.timeZone,
+  return { ...(typeof value.homeOnline === 'boolean' ? { homeOnline: value.homeOnline } : {}),
+    ...(value.sourcePaused === true ? { sourcePaused: true } : {}), enabled: value.enabled, eligible: value.eligible, timeZone: value.timeZone,
     roundStarts: [...schedule.roundStarts], roundMinutes: 20, checksPerRulePerDay: value.checksPerRulePerDay,
     scheduledDailyLimit: value.scheduledDailyLimit, manualDailyLimit: value.manualDailyLimit };
 }
@@ -38,11 +39,14 @@ export function schedulePresentation(value) {
     detail: '暫時無法確認排程狀態，請重新整理；這不代表已啟用。仍可嘗試按「立即查價」，每按一次只查一次。' };
   if (!status.eligible) return { mode: 'not-eligible', title: '這個帳號尚未開通雲端查價',
     detail: '請聯絡管理員開通。儲存行程不會立即查價或寄信。' };
+  if (status.sourcePaused) return { mode: 'paused', title: '票價來源暫停查詢', detail: cloudErrorMessage('source-paused') };
   if (!status.enabled) return { mode: 'disabled', title: '每日自動查價尚未啟用',
     detail: '目前請按「立即查價」取得一次參考價。儲存行程不會立即查價或寄信，請等待管理員完成排程啟用。' };
+  if (status.homeOnline) return { mode: 'enabled', title: '家用電腦優先查價',
+    detail: '每條行程最快每小時查一次，輪流執行。雲端每天最多自動抽查一筆，家機離線時由雲端排程接手。' };
   const { list, first, lastEnd } = roundTimes(status);
   return { mode: 'enabled', checksPerRulePerDay: status.checksPerRulePerDay,
-    title: `每日自動查價已啟用｜每天 ${status.roundStarts.length} 輪`,
+    title: `${status.homeOnline === false ? '雲端備援查價' : '每日自動查價已啟用'}｜每天 ${status.roundStarts.length} 輪`,
     detail: `台灣時間每天 ${list} 各一輪，每輪 20 分鐘內每 5 分鐘輪流查一筆。目前每條每天最多 ${status.checksPerRulePerDay} 次；啟用超過 5 條時，最久沒查的行程優先，公平輪流。啟用並儲存後從下一輪安排，${lastEnd} 後新增從隔天 ${first} 開始；電腦可以關機。當輪已手動查過的行程會略過自動查價。共用自動每日最多 ${status.scheduledDailyLimit} 次、額外手動 ${status.manualDailyLimit} 次，近 31 天合計最多 ${(status.scheduledDailyLimit + status.manualDailyLimit) * 31} 次；免費額度用完就停止。` };
 }
 
@@ -55,6 +59,7 @@ export function savedRuleMessage(rule, status, today) {
   const unavailable = checkUnavailableReason(rule, today);
   if (unavailable) return `行程已儲存。${unavailable}`;
   if (isRuleScheduled(rule, status, today)) {
+    if (status.homeOnline) return '行程已儲存，家用電腦會依序查價。';
     const { first, lastEnd } = roundTimes(normalizeScheduleStatus(status));
     return `行程已儲存並啟用，從下一輪安排雲端查價；${lastEnd} 後新增從隔天 ${first} 開始。儲存不會立即寄信，也可按「立即查價」。`;
   }
@@ -74,6 +79,9 @@ export function checkUnavailableReason(rule, today) {
 
 export function cloudErrorMessage(code) {
   const messages = {
+    'source-paused': '票價來源限制了查詢，家機與雲端皆已暫停。',
+    'source-rate-limited': '票價來源回覆限流，家機與雲端會共同冷卻至少一天。',
+    'source-blocked': '票價來源拒絕存取或要求驗證，請聯絡管理員確認。',
     'unauthorized': '登入已過期，請重新登入後再查價。',
     'sign-in-required': '請先登入帳號，再使用雲端查價。',
     'account-not-allowed': '這個帳號尚未開通雲端查價，請聯絡管理員。',
@@ -93,7 +101,7 @@ export function cloudErrorMessage(code) {
     'dispatch-uncertain': '已送出查價要求，正在確認啟動狀態。請勿重複點擊。',
     'worker-failed': '這次查價未完成，請稍後再試。',
     'query-or-notification-failed': '查價或通知未完成，請查看票價紀錄，稍後再試。',
-    'no-matching-itinerary': 'Google Flights 目前找不到指定日期／條件的虎航直飛報價；可稍後再查或自行調整日期。本次未取得或記錄票價，也未依此次報價產生新的通知。',
+    'no-matching-itinerary': 'Google Flights 目前找不到指定航空公司、日期與航線的直飛報價；可稍後再查或自行調整日期。本次未取得或記錄票價，也未依此次報價產生新的通知。',
     'invalid-rule': '此行程無法查價，請確認日期與機場後重新儲存。',
     'expired': '這次查價等候逾時，尚未確認完成。請重新整理查看。',
   };
@@ -101,11 +109,17 @@ export function cloudErrorMessage(code) {
   return messages[normalized] || '暫時無法啟動雲端查價。請稍後重新整理；若問題持續，請聯絡管理員。';
 }
 
+export function blocksManualCheck(jobs, ruleId, now = Date.now()) {
+  return Array.from(jobs).some(job => isActiveJob(job, now) &&
+    (job.trigger_source !== 'scheduled' || job.watch_rule_id === ruleId));
+}
+
 export function jobPresentation(job, now = Date.now(), { rule, schedule } = {}) {
   if (!job) {
     if (rule && !rule.enabled) return { tone: 'idle', title: '行程已暫停', detail: '此行程不會開始新的每日查價。重新啟用後，請確認上方排程狀態；已開始的查詢仍會繼續。' };
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(new Date(now));
     if (isRuleScheduled(rule, schedule, today)) {
+      if (schedule.homeOnline) return { tone: 'idle', title: '等待家用電腦查價', detail: '可以關閉網站。查價完成後會更新票價紀錄。' };
       const { list, first, lastEnd } = roundTimes(normalizeScheduleStatus(schedule));
       return { tone: 'idle', title: '等待每日查價',
         detail: `每天 ${list}（台灣時間）各一輪；啟用並儲存後從下一輪安排。${lastEnd} 後新增從隔天 ${first} 開始，也可按「立即查價」。` };
@@ -114,7 +128,7 @@ export function jobPresentation(job, now = Date.now(), { rule, schedule } = {}) 
   }
   if (ACTIVE_STATUSES.has(job.status)) {
     if (!isActiveJob(job, now)) return { tone: 'error', title: '查價等候逾時', detail: cloudErrorMessage('expired') };
-    return { tone: 'pending', title: job.status === 'reserved' ? '已送出，等候查價' : '雲端查價中…', detail: '這一筆會在雲端繼續執行，關閉網頁也可以；稍後回來查看結果。' };
+    return { tone: 'pending', title: job.status === 'reserved' ? '已送出，等候查價' : job.executor === 'home' ? '家用電腦查價中…' : '雲端查價中…', detail: '這一筆會在背景繼續執行，關閉網頁也可以；稍後回來查看結果。' };
   }
   if (job.status !== 'succeeded') return { tone: 'error', title: '這次查價未完成', detail: cloudErrorMessage(job.error_code || job.status) };
   const price = Number(job.total_price);
@@ -126,7 +140,10 @@ export function jobPresentation(job, now = Date.now(), { rule, schedule } = {}) 
       : job.email_status === 'not-triggered'
         ? '未觸發這次通知條件，沒有寄出郵件。'
         : '請查看票價紀錄與通知狀態。';
-  return { tone: 'success', title, detail };
+  // A job has no carrier snapshot. After editing a rule, keep its earlier result clearly historical.
+  const editedSinceCheck = Date.parse(rule?.updated_at) > Date.parse(job.started_at || job.created_at);
+  return { tone: 'success', title: editedSinceCheck ? '先前查價 · ' + title : title,
+    detail: editedSinceCheck ? '行程設定已更新。可在票價紀錄核對當時的航空公司。' + detail : detail };
 }
 
 export function trustedGoogleBookingUrl(quote) {

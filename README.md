@@ -1,6 +1,6 @@
 # Flight Price Monitor
 
-雲端查價可改用 Google Flights 的虎航航空公司參考價，部署到 Apify Free：[Apify 操作說明](docs/APIFY.md)。支援手動查價、查價後寄測試信、單次門檻監控，以及由 Apify 原生排程觸發的網站監控。`pnpm build:apify` 只產生部署目錄，不會自行建立或啟用雲端排程，也不打包 `.env` 或本機資料。
+雲端查價可改用 Google Flights 的廉航含稅參考價，部署到 Apify Free：[Apify 操作說明](docs/APIFY.md)。支援手動查價、查價後寄測試信、單次門檻監控，以及由 Apify 原生排程觸發的網站監控。`pnpm build:apify` 只產生部署目錄，不會自行建立或啟用雲端排程，也不打包 `.env` 或本機資料。
 
 網站以 Supabase 儲存行程，Apify Free 每天執行 Google Flights 查價，符合條件時使用 Gmail SMTP 通知；使用者電腦可關機。設定與免費額度限制見 [雲端網站部署](docs/CLOUD-WEBSITE.md)。舊版寄信設定保留於 [Gmail 文件](docs/GMAIL.md)。
 
@@ -8,7 +8,7 @@
 
 多人網站：GitHub Pages 提供註冊、登入、個人監控與歷史票價；Supabase RLS 隔離資料。部署步驟見 [雲端網站部署](docs/CLOUD-WEBSITE.md)。本機管理工具見 [管理介面](docs/ADMIN.md)。
 
-TypeScript 機票價格監控器。`google-flights` 來源透過公開介面選取虎航直飛行程，讀取虎航航空公司賣方的含稅參考總價；不提供稅費拆分或 tigerLight 驗證，Google 資料可能延遲最多 24 小時。原有 `tigerair` 來源仍以 Playwright 開啟台灣虎航的正常訂票頁，讀取官方頁面自己的 GraphQL 票價回應。兩種來源的歷史分開比較。查不到、售完、驗證失敗或資料格式改變時回報失敗，不寫入假價格。
+TypeScript 機票價格監控器。`google-flights` 來源透過公開介面選取指定航空公司的直飛行程，讀取該航空公司售票的含稅參考總價，Google 資料可能延遲最多 24 小時。原有 `tigerair` 來源仍以 Playwright 開啟台灣虎航的正常訂票頁，讀取官方頁面自己的 GraphQL 票價回應。每條規則選一家航空公司。網站和本機管理頁可選台灣虎航（IT）、樂桃（MM）、酷航（TR）、香港快運（UO）或濟州航空（7C）。JSON 規則可設定 `"provider": "google-flights", "airline": "MM"`。省略 `airline` 的既有規則仍查虎航。各家航空公司與來源的歷史價格分開比較。查不到、售完、驗證失敗或資料格式改變時回報失敗，不寫入假價格。
 
 - 監控直飛 tigerLight：全部成人、去回程未稅價與稅費分開保存。未含付款手續費、加購行李、餐點、選位。
 - 價格達標、近 30 日新低、約 24 小時跌幅金額／比例。首次觀測不當成新低。
@@ -46,6 +46,17 @@ pnpm monitor
 | pnpm inspect:tigerair --headed --channel msedge | 擷取經遮蔽的官方 XHR/JSON 與截圖 |
 
 一般 monitor 使用 .env 的瀏覽器設定；test:browser 預設使用本機 Edge，可傳 --channel chromium。有視窗模式需傳 --headed；省略時為無頭模式。此次無頭 Edge 被虎航回覆 Access Denied，有視窗模式通過；雲端部署使用 Xvfb，一定先手動驗證該環境。瀏覽器測試直接訪問航空公司；單元／資料庫測試不會查價或寄信。測試產物放在 artifacts/，不提交至 Git。
+
+## 家用 Docker 與雲端備援
+
+網站、家用電腦和 Apify 共用 Supabase 的行程、查價工作與通知。家用電腦透過對外 HTTPS 領取工作，無須開放家中路由器連接埠。筆電可以關機。
+
+- 家用 Docker 約每 10 秒檢查佇列。自動查價每條行程至少間隔一小時，家機開始兩次自動查價至少間隔五分鐘。啟用狀態與允許名單沿用網站排程設定。
+- 家機在線時，既有 Apify 排程每日最多建立一筆雲端抽查。其餘排程仍會啟動 Actor 檢查佇列，隨即退出。家機超過兩分鐘沒有回報，雲端在下一個既有排程時段接手，沿用每日與月度額度。
+- 「立即查價」優先派給可接單的家機。家機離線或忙碌時直接派給雲端。已派給家機但 18 秒後仍未領取的工作會轉給雲端，已領取且結果不明的工作保留到逾時。家機暫時故障後冷卻 30 分鐘，再嘗試接單。雲端持續按既有時段備援，直到家機成功查價或確認沒有相符航班，才恢復每日抽查。
+- 兩端收到來源限流（HTTP 429）會共同冷卻一天。來源拒絕或要求真人驗證時，兩端會暫停，管理員確認來源重新允許查詢後，可在 `home_worker_state` 清除 `source_paused_until`。
+
+首次部署時先依序套用 `src/db/schema.sql`、`multi-user.sql`、`cloud-check.sql`、`daily-check.sql`，建置新版 Apify Actor，將 cloud-check 與 Apify 排程指向新版 Actor build，再部署新版 cloud-check Edge Function 與網站。確認雲端查價可用後，在**家用電腦**從 `.env.example` 複製一份 `.env.home`，填入 Supabase 與寄信設定。要讓家機實際寄信，設定 `EMAIL_MODE=send` 及與雲端相同的寄信服務。在家用電腦的專案目錄執行 `docker compose up -d --build`。可用 `docker compose logs home-worker` 查看領取與完成紀錄。
 
 ## 票價來源與限制
 

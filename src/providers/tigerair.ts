@@ -2,7 +2,7 @@ import { chromium, type Page, type Response } from 'playwright-core';
 import { config } from '../config.js';
 import type { FlightPriceResult, FlightSearch } from '../types/index.js';
 import type { FlightProvider } from './base.js';
-import { searchSchema, todayTaipei } from '../validation.js';
+import { tigerairSearchSchema, todayTaipei } from '../validation.js';
 import { parseTigerairResponse } from './tigerair-parser.js';
 import { getBookingUrl } from './tigerair-url.js';
 import { isFareEndpoint, isWaitingRoomDenied, pageSignal, networkSummary } from './tigerair-diagnostics.js';
@@ -21,7 +21,7 @@ export class TigerairProvider implements FlightProvider {
   getBookingUrl = getBookingUrl;
 
   async search(search: FlightSearch): Promise<FlightPriceResult> {
-    const input = searchSchema.parse(search);
+    const input = tigerairSearchSchema.parse(search);
     if (input.departureDate < todayTaipei()) throw new Error('Departure date is in the past');
     const timeout = this.options.timeoutMs ?? config.BROWSER_TIMEOUT_MS;
     const channel = this.options.channel ?? config.BROWSER_CHANNEL;

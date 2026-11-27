@@ -47,7 +47,7 @@ test('selected URL observation waits for its existing replacement document inste
 });
 
 test('verification and consent redirects stop before DOM waits or page requests', async () => {
-  for (const [url, status] of [['https://www.google.com/sorry/index', 429], ['https://consent.google.com/m', 403]] as const) {
+  for (const [url, status] of [['https://www.google.com/sorry/index', 403], ['https://consent.google.com/m', 403]] as const) {
     const page = { url: () => url, waitForLoadState: () => { throw new Error('Must not wait'); },
       locator: () => { throw new Error('Must not read a blocked body'); } } as unknown as ObservablePage;
     await assert.rejects(readGoogleFlightsBody(page, () => 10000), (error: unknown) =>

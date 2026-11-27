@@ -1,6 +1,7 @@
 import { chromium, type Browser, type Page } from 'playwright-core';
 import type { FlightProvider } from './base.js';
 import type { FlightSearch, GoogleFlightsPriceResult } from '../types/index.js';
+import { googleCarrierPatterns } from '../airlines.js';
 import { searchSchema, todayTaipei } from '../validation.js';
 import { getGoogleFlightsUrl, validateGoogleFlightsUrl } from './google-flights-url.js';
 import { googleFlightsPageBarrier, parseGoogleFlightsObservation } from './google-flights-parser.js';
@@ -35,7 +36,7 @@ export async function readGoogleFlightsBody(page: Pick<Page, 'url' | 'waitForLoa
   remaining: (maximum?: number) => number): Promise<string> {
   const checkBarrier = (text = '') => {
     const blocked = googleFlightsPageBarrier(text, page.url());
-    if (blocked) throw new ProviderAccessDeniedError('google-flights', new URL(page.url()).hostname, blocked === 'captcha' ? 429 : 403);
+    if (blocked) throw new ProviderAccessDeniedError('google-flights', new URL(page.url()).hostname, 403);
   };
   checkBarrier(); // A redirected verification/consent URL must not wait for a body or be reloaded.
   // A selected permalink can appear before its replacement document has a body.
@@ -57,7 +58,7 @@ export async function waitForGoogleFlightsLeg(page: Pick<Page,
   await Promise.race([
     headingReady,
     page.waitForURL(url => url.hostname.startsWith('consent.google.') || /\/sorry\b/.test(url.pathname), { timeout: remaining(30000) })
-      .then(() => { throw new ProviderAccessDeniedError('google-flights', new URL(page.url()).hostname, 429); }),
+      .then(() => { throw new ProviderAccessDeniedError('google-flights', new URL(page.url()).hostname, 403); }),
     page.getByText(noMatchingItineraryMessage).first().waitFor({ state: 'visible', timeout: remaining(30000) })
       .then(async () => {
         // Recheck both the document's barrier and explicit message before classifying.
@@ -68,7 +69,7 @@ export async function waitForGoogleFlightsLeg(page: Pick<Page,
   ]);
 }
 
-/** Public, signed-out Google Flights UI; one selected direct Tigerair itinerary. */
+/** Public, signed-out Google Flights UI; one selected direct itinerary from the requested carrier. */
 export class GoogleFlightsProvider implements FlightProvider {
   readonly name = 'google-flights';
   constructor(private options: GoogleFlightsBrowserOptions = {}) {}
@@ -88,7 +89,9 @@ export class GoogleFlightsProvider implements FlightProvider {
     let browser: Browser | undefined, observedPage: Page | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     let stage: GoogleFlightsStage = 'navigation';
     const collect = async () => {
-      console.log('[Google Flights] Opening a public search for a direct Tigerair itinerary');
+      const airline = input.airline ?? 'IT';
+      const carrier = googleCarrierPatterns(airline);
+      console.log('[Google Flights] Opening a public search for a direct ' + airline + ' itinerary');
       browser = await chromium.launch({ headless: false,
         args: this.options.headless === false ? [] : ['--headless=new'],
         channel: this.options.channel === 'chromium' ? undefined : this.options.channel,
@@ -132,9 +135,9 @@ export class GoogleFlightsProvider implements FlightProvider {
         // an href. The stage heading prevents reusing an old outbound option.
         await waitForGoogleFlightsLeg(page, stage, !!input.returnDate, remaining);
         await barrier();
-        const card = page.getByRole('link', { name: /搭乘(?:台灣|臺灣|台湾)虎航的直達航班.*選擇航班/ }).first();
+        const card = page.getByRole('link', { name: carrier.card }).first();
         await card.waitFor({ state: 'visible', timeout: remaining(20000) });
-        console.log('[Google Flights] Selecting ' + stage + ' direct Tigerair flight');
+        console.log('[Google Flights] Selecting ' + stage + ' direct ' + airline + ' flight');
         const previousUrl = page.url();
         await card.press('Enter', { timeout: remaining() });
         // At most one normal public GET per selected leg: initial search,
@@ -149,7 +152,7 @@ export class GoogleFlightsProvider implements FlightProvider {
         || url.hostname.startsWith('consent.google.') || /\/sorry\b/.test(url.pathname), { timeout: remaining(30000) });
       await barrier();
       stage = 'seller';
-      await page.getByText('透過Tigerair Taiwan預訂航空公司', { exact: true }).waitFor({ state: 'visible', timeout: remaining(20000) });
+      await page.getByText(carrier.seller).first().waitFor({ state: 'visible', timeout: remaining(20000) });
       const text = await barrier();
       stage = 'parse';
       const result = parseGoogleFlightsObservation({ url: page.url(), text, checkedAt: new Date().toISOString(), navigationStatus: documentStatus }, input);
@@ -165,7 +168,7 @@ export class GoogleFlightsProvider implements FlightProvider {
       if (observedPage && !(error instanceof ProviderAccessDeniedError) && !(error instanceof NoMatchingItineraryError)) {
         const text = await observedPage.locator('body').innerText({ timeout: 500 }).catch(() => '');
         const blocked = googleFlightsPageBarrier(text, observedPage.url());
-        if (blocked) failure = new ProviderAccessDeniedError(this.name, new URL(observedPage.url()).hostname, blocked === 'captcha' ? 429 : 403);
+        if (blocked) failure = new ProviderAccessDeniedError(this.name, new URL(observedPage.url()).hostname, 403);
         else if (googleFlightsHasNoMatchingItinerary(text)) failure = new NoMatchingItineraryError(this.name);
       }
       if (observedPage && this.options.onError) {

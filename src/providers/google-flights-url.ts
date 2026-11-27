@@ -12,14 +12,15 @@ function integer(value: number): Buffer {
 function number(field: number, value: number) { return Buffer.concat([integer(field * 8), integer(value)]); }
 function bytes(field: number, value: Buffer) { return Buffer.concat([integer(field * 8 + 2), integer(value.length), value]); }
 function string(field: number, value: string) { return bytes(field, Buffer.from(value, 'utf8')); }
-function leg(date: string, origin: string, destination: string) {
-  return Buffer.concat([string(2, date), number(5, 0), string(6, 'IT'),
+function leg(date: string, origin: string, destination: string, airline: string) {
+  return Buffer.concat([string(2, date), number(5, 0), string(6, airline),
     bytes(13, string(2, origin)), bytes(14, string(2, destination))]);
 }
 export function getGoogleFlightsUrl(search: FlightSearch): string {
   const input = searchSchema.parse(search);
-  const data = [bytes(3, leg(input.departureDate, input.origin, input.destination))];
-  if (input.returnDate) data.push(bytes(3, leg(input.returnDate, input.destination, input.origin)));
+  const airline = input.airline ?? 'IT';
+  const data = [bytes(3, leg(input.departureDate, input.origin, input.destination, airline))];
+  if (input.returnDate) data.push(bytes(3, leg(input.returnDate, input.destination, input.origin, airline)));
   for (let adult = 0; adult < input.adults; adult++) data.push(number(8, 1));
   data.push(number(9, 1), number(19, input.returnDate ? 1 : 2));
   const url = new URL('https://www.google.com/travel/flights/search');
@@ -94,13 +95,17 @@ export function validateGoogleFlightsUrl(raw: string, search: FlightSearch): voi
     if (oneString(part, 2) !== request.date) throw new Error('Google Flights full date mismatch');
     const origin = airport(part, 13), destination = airport(part, 14);
     const selected = matching(part, 4);
+    const airline = input.airline ?? 'IT';
+    if ((matching(part, 6).length || !selected.length) && oneString(part, 6) !== airline) {
+      throw new Error('Google Flights airline filter mismatch');
+    }
     // Selected-flight details must agree even when the parent leg already has
     // the requested airports. Parent fields cannot override a different flight.
     if (selected.length) {
       if (selected.length !== 1 || !selected[0].bytes) throw new Error('Ambiguous Google Flights selected flight');
       const flight = fields(selected[0].bytes);
       if (oneString(flight, 1) !== request.origin || oneString(flight, 2) !== request.date
-        || oneString(flight, 3) !== request.destination || oneString(flight, 5) !== 'IT') throw new Error('Google Flights selected flight mismatch');
+        || oneString(flight, 3) !== request.destination || oneString(flight, 5) !== airline) throw new Error('Google Flights selected flight mismatch');
     }
     if (origin === request.origin && destination === request.destination) return;
     // Google can replace an airport by its parent city after selecting a flight.

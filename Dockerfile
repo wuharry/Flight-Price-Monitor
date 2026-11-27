@@ -7,6 +7,9 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY scripts ./scripts
 COPY tests ./tests
+COPY supabase/functions/cloud-check/handler.ts ./supabase/functions/cloud-check/handler.ts
+COPY web/cloud-check-ui.js ./web/cloud-check-ui.js
+COPY .actor/input_schema.json ./.actor/input_schema.json
 RUN pnpm test
 RUN pnpm prune --prod
 

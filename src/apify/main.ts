@@ -46,7 +46,7 @@ await Actor.main(async () => {
     await Actor.setValue('OUTPUT', output);
     outputWritten = true;
     await Actor.pushData({ status: output.status, action: output.action, provider: output.provider,
-      origin: output.quote?.origin, destination: output.quote?.destination,
+      airline: output.quote && (output.quote.airline ?? 'IT'), origin: output.quote?.origin, destination: output.quote?.destination,
       departureDate: output.quote?.departureDate, returnDate: output.quote?.returnDate,
       adults: output.quote?.adults, totalPrice: output.quote?.totalPrice, currency: output.quote?.currency,
       priceBasis: output.quote?.priceBasis, emailStatus: output.email.status,

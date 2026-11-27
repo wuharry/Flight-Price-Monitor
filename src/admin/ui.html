@@ -27,6 +27,7 @@
 <label>Cloud Shell 指令（不含金鑰）<textarea id="commands" readonly></textarea></label></details></section>
 <section><h2>2. 監控規則</h2><p id="storage-label" class="hint">請先儲存設定，再讀取規則。</p><button id="reload" class="secondary">讀取規則／測試資料庫連線</button><div id="rules"></div>
 <h3 id="rule-title">新增監控</h3><form id="rule"><input name="id" type="hidden"><div class="grid">
+<label>航空公司與查價來源<select name="source"><option value="tigerair">台灣虎航（官網）</option><!-- google-airlines --></select></label>
 <label>出發機場代碼<input name="origin" required pattern="[A-Z]{3}" maxlength="3" value="TPE"></label>
 <label>抵達機場代碼<input name="destination" required pattern="[A-Z]{3}" maxlength="3" value="NRT"></label>
 <label>出發日期<input name="departureDate" type="date" required></label>
@@ -39,7 +40,7 @@
 <label><input name="notifyNewLow" type="checkbox" checked> 歷史新低通知</label>
 <label><input name="enabled" type="checkbox" checked> 啟用這條監控</label>
 </div><button>儲存監控規則</button><button type="button" id="reset-rule" class="secondary">清空／新增另一條</button></form>
-<p class="hint">Supabase 模式會直接更新雲端規則，下一次 Job 執行生效。不會立即查價或寄信。票價不含付款手續費及加購項目。</p></section></main>
+<p class="hint">Supabase 模式會直接更新雲端規則，下一次 Job 執行生效。不會立即查價或寄信。票價、付款手續費與加購項目以航空公司結帳頁為準。</p></section></main>
 <script>
 const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);
 const $=s=>document.querySelector(s),settings=$('#settings'),ruleForm=$('#rule');
@@ -49,10 +50,66 @@ async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POS
 function fields(form){return Object.fromEntries(new FormData(form));}
 async function loadSettings(){const s=await api('settings');saved=s.values;for(const [k,v]of Object.entries(s.values))if(v&&settings.elements.namedItem(k))settings.elements.namedItem(k).value=v;$('#supabase-state').textContent=s.secrets.supabase?'已儲存，留空保留':'尚未設定';$('#resend-state').textContent=s.secrets.resend?'已儲存，留空保留':'尚未設定';$('#secret-link').href='https://console.cloud.google.com/security/secret-manager?project='+encodeURIComponent(s.values.PROJECT_ID||'');}
 settings.onsubmit=async e=>{e.preventDefault();const b=settings.querySelector('button');b.disabled=true;try{const r=await api('settings',fields(settings));settings.elements.SUPABASE_SERVICE_ROLE_KEY.value='';settings.elements.RESEND_API_KEY.value='';await loadSettings();$('#commands').value='';status(r.message);}catch(e){status(e.message,true)}finally{b.disabled=false}};
-async function loadRules(){const data=await api('rules');$('#storage-label').textContent=data.storage==='supabase'?'目前操作：Supabase 雲端資料庫（最多顯示 500 條）':'目前操作：本機 JSON，雲端 Job 不會讀取此檔案';$('#rules').replaceChildren();if(!data.rules.length)$('#rules').textContent='尚未建立監控規則。';for(const r of data.rules){const row=document.createElement('div');row.className='rule';const info=document.createElement('span');info.textContent=`${r.origin} → ${r.destination} · ${r.departureDate}${r.returnDate?' ～ '+r.returnDate:' 單程'} · ${r.adults} 人 · ${r.enabled?'啟用':'停用'}`;const edit=document.createElement('button');edit.type='button';edit.textContent='編輯';edit.onclick=()=>{ruleForm.reset();for(const [k,v]of Object.entries(r)){const input=ruleForm.elements.namedItem(k);if(input){if(input.type==='checkbox')input.checked=!!v;else input.value=v??'';}}$('#rule-title').textContent='編輯監控';ruleForm.scrollIntoView({behavior:'smooth'});};row.append(info,edit);$('#rules').append(row);}}
+async function loadRules() {
+  const data = await api('rules');
+  $('#storage-label').textContent = data.storage === 'supabase'
+    ? '目前操作：Supabase 雲端資料庫（最多顯示 500 條）'
+    : '目前操作：本機 JSON，雲端 Job 不會讀取此檔案';
+  const list = $('#rules');
+  list.replaceChildren();
+  if (!data.rules.length) list.textContent = '尚未建立監控規則。';
+  for (const rule of data.rules) {
+    const source = rule.provider === 'google-flights' ? (rule.airline || 'IT') : 'tigerair';
+    const sourceName = Array.from(ruleForm.elements.source.options).find(option => option.value === source)?.textContent;
+    const info = document.createElement('span');
+    const dates = rule.departureDate + (rule.returnDate ? ' ～ ' + rule.returnDate : ' 單程');
+    info.textContent = `${sourceName} · ${rule.origin} → ${rule.destination} · ${dates} · ${rule.adults} 人 · ${rule.enabled ? '啟用' : '停用'}`;
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.textContent = '編輯';
+    edit.onclick = () => {
+      ruleForm.reset();
+      ruleForm.elements.source.value = source;
+      for (const [key, value] of Object.entries(rule)) {
+        const input = ruleForm.elements.namedItem(key);
+        if (!input) continue;
+        if (input.type === 'checkbox') input.checked = !!value;
+        else input.value = value ?? '';
+      }
+      $('#rule-title').textContent = '編輯監控';
+      ruleForm.scrollIntoView({behavior:'smooth'});
+    };
+    const row = document.createElement('div');
+    row.className = 'rule';
+    row.append(info, edit);
+    list.append(row);
+  }
+}
 $('#reload').onclick=async()=>{try{await loadRules();status('規則讀取成功。')}catch(e){status(e.message,true)}};
 $('#reset-rule').onclick=()=>{ruleForm.reset();ruleForm.elements.id.value='';$('#rule-title').textContent='新增監控'};
-ruleForm.onsubmit=async e=>{e.preventDefault();const b=ruleForm.querySelector('button');b.disabled=true;try{const data=fields(ruleForm);for(const k of ['adults','targetPrice','newLowDays','dropAmount','dropPercent']){if(data[k]==='')delete data[k];else data[k]=Number(data[k]);}if(!data.returnDate)delete data.returnDate;data.enabled=ruleForm.elements.enabled.checked;data.notifyNewLow=ruleForm.elements.notifyNewLow.checked;const r=await api('rules',data);ruleForm.elements.id.value=r.id;$('#rule-title').textContent='編輯監控';await loadRules();status(r.message);}catch(e){status(e.message,true)}finally{b.disabled=false}};
+ruleForm.onsubmit = async event => {
+  event.preventDefault();
+  const button = ruleForm.querySelector('button');
+  button.disabled = true;
+  try {
+    const { source, ...data } = fields(ruleForm);
+    data.provider = source === 'tigerair' ? 'tigerair' : 'google-flights';
+    data.airline = source === 'tigerair' ? 'IT' : source;
+    for (const key of ['adults','targetPrice','newLowDays','dropAmount','dropPercent']) {
+      if (data[key] === '') delete data[key];
+      else data[key] = Number(data[key]);
+    }
+    if (!data.returnDate) delete data.returnDate;
+    data.enabled = ruleForm.elements.enabled.checked;
+    data.notifyNewLow = ruleForm.elements.notifyNewLow.checked;
+    const result = await api('rules', data);
+    ruleForm.elements.id.value = result.id;
+    $('#rule-title').textContent = '編輯監控';
+    await loadRules();
+    status(result.message);
+  } catch (error) { status(error.message, true); }
+  finally { button.disabled = false; }
+};
 const quote=v=>"'"+String(v).replaceAll("'","'\\''")+"'";
 $('#generate').onclick=()=>{if(!saved?.PROJECT_ID){status('請先儲存部署設定。',true);return;}const v=saved;const image=v.REGION+'-docker.pkg.dev/'+v.PROJECT_ID+'/flight-monitor/monitor:v1';const account='flight-monitor@'+v.PROJECT_ID+'.iam.gserviceaccount.com';const common=' --project='+quote(v.PROJECT_ID)+' --region='+quote(v.REGION);const env='^|^STORAGE=supabase|EMAIL_MODE=preview|SUPABASE_URL='+v.SUPABASE_URL+'|NOTIFICATION_FROM_EMAIL='+v.NOTIFICATION_FROM_EMAIL+'|BROWSER_CHANNEL=chromium|BROWSER_HEADLESS=false';if(env.split('|').length!==7){status('寄件人不能包含 | 字元',true);return;}const commands=['# 在 Cloud Shell 執行；先確認三筆 Secret 的最新版本已啟用。',...['supabase-key','resend-key','recipient'].map(s=>'gcloud secrets add-iam-policy-binding flight-monitor-'+s+' --project='+quote(v.PROJECT_ID)+' --member='+quote('serviceAccount:'+account)+' --role=roles/secretmanager.secretAccessor'),'gcloud run jobs deploy flight-monitor'+common+' --image='+quote(image)+' --service-account='+quote(account)+' --tasks=1 --parallelism=1 --cpu=1 --memory=1Gi --task-timeout=900s --max-retries=0 --set-env-vars='+quote(env)+' --set-secrets='+quote('SUPABASE_SERVICE_ROLE_KEY=flight-monitor-supabase-key:latest,RESEND_API_KEY=flight-monitor-resend-key:latest,NOTIFICATION_TO_EMAIL=flight-monitor-recipient:latest'),'# 部署成功後執行以下指令；若已有 Job 在執行，請先等它結束。','gcloud run jobs execute flight-monitor'+common+' --wait','gcloud run jobs logs read flight-monitor'+common+' --limit=100'];$('#commands').value=commands.join('\n\n');status('已依儲存的設定產生指令，不含金鑰。');};
 $('#copy').onclick=async()=>{try{if(!$('#commands').value)throw Error('請先產生指令');await navigator.clipboard.writeText($('#commands').value);status('已複製指令');}catch(e){status(e.message,true)}};
