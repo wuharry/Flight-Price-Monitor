@@ -168,7 +168,31 @@ begin
       'destination',v_rule.destination,'departureDate',v_rule.departure_date,'returnDate',v_rule.return_date,
       'adults',v_rule.adults,'currency',v_rule.currency,'targetPrice',v_rule.target_price,
       'notifyNewLow',v_rule.notify_new_low,'newLowDays',v_rule.new_low_days,
-      'dropAmount',v_rule.drop_amount,'dropPercent',v_rule.drop_percent,'enabled',v_rule.enabled)));
+      'dropAmount',v_rule.drop_amount,'dropPercent',v_rule.drop_percent,'enabled',v_rule.enabled,
+      'baggageEstimate',v_rule.baggage_estimate)));
+end;
+$$;
+
+-- Pause a rule whose last three finished attempts under its current settings all found no
+-- matching itinerary, so a route the airline does not fly stops using the shared daily quota.
+-- Any success or other result breaks the run; editing or re-enabling the rule starts a new one.
+create or replace function public.auto_disable_unmatched_rule(p_job_id uuid)
+returns boolean language plpgsql security definer set search_path=public as $$
+declare v_rule public.watch_rules; v_recent text[];
+begin
+  select r.* into v_rule from public.cloud_check_jobs j
+    join public.watch_rules r on r.id=j.watch_rule_id and r.user_id=j.user_id
+    where j.id=p_job_id for update of r;
+  if not found or not v_rule.enabled then return false; end if;
+  select array_agg(coalesce(recent.error_code,recent.status)) into v_recent from (
+    select error_code,status from public.cloud_check_jobs
+    where watch_rule_id=v_rule.id and status in ('succeeded','failed') and created_at>v_rule.updated_at
+    order by finished_at desc,created_at desc limit 3) recent;
+  if coalesce(cardinality(v_recent),0)<3
+    or exists(select 1 from unnest(v_recent) code where code<>'no-matching-itinerary') then return false; end if;
+  update public.watch_rules set enabled=false,disabled_reason='no-matching-itinerary',
+    disabled_at=now(),disabled_by_job=p_job_id where id=v_rule.id;
+  return true;
 end;
 $$;
 
@@ -201,7 +225,26 @@ begin
   elsif v_executor='home' then
     update public.home_worker_state set retry_after=null where singleton and retry_after<=now();
   end if;
+  if p_status='failed' and p_error_code='no-matching-itinerary' then
+    begin
+      perform public.auto_disable_unmatched_rule(p_job_id);
+    exception when others then
+      -- The attempt itself must still be recorded; the next unmatched result retries the pause.
+      raise warning 'auto-disable skipped for job %: %', p_job_id, sqlerrm;
+    end;
+  end if;
 end;
+$$;
+
+-- Lets the worker that finished the pausing attempt send the owner one notice about it.
+create or replace function public.auto_disabled_rule_recipient(p_job_id uuid,p_run_id text)
+returns text language sql stable security definer set search_path=public as $$
+  select u.email::text from public.cloud_check_jobs j
+  join public.watch_rules r on r.id=j.watch_rule_id and r.user_id=j.user_id
+  join auth.users u on u.id=r.user_id
+  where j.id=p_job_id and j.run_id=p_run_id and j.status='failed' and j.error_code='no-matching-itinerary'
+    and r.disabled_by_job=p_job_id and not r.enabled and r.disabled_reason='no-matching-itinerary'
+    and u.email_confirmed_at is not null;
 $$;
 
 -- The Edge Function hands off an unclaimed manual reservation after its short home pickup window.
@@ -275,6 +318,8 @@ revoke all on function public.set_cloud_check_run(uuid,text) from public,anon,au
 revoke all on function public.claim_cloud_check_job(uuid,text) from public,anon,authenticated;
 revoke all on function public.finish_cloud_check_job(uuid,text,text,numeric,text,text,text) from public,anon,authenticated;
 revoke all on function public.reject_cloud_check_job(uuid) from public,anon,authenticated;
+revoke all on function public.auto_disable_unmatched_rule(uuid), public.auto_disabled_rule_recipient(uuid,text) from public,anon,authenticated;
+grant execute on function public.auto_disabled_rule_recipient(uuid,text) to service_role;
 grant execute on function public.reserve_cloud_check_job(uuid,uuid,text[]) to service_role;
 grant execute on function public.set_cloud_check_run(uuid,text) to service_role;
 grant execute on function public.claim_cloud_check_job(uuid,text) to service_role;

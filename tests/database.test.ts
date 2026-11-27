@@ -41,9 +41,10 @@ test('PostgreSQL schema, migration, atomic outbox, dedupe, locks and RLS', async
     await db.exec("update alerts set status = 'sent', sent_at = now()");
     await db.query('select record_price_check($1, $2)', [{ ...history, id: randomUUID() }, { ...alert, id: randomUUID() }]);
     assert.equal((await db.query('select * from alerts')).rows.length, 1);
-    // A failed alert insert must also roll back its associated price.
+    // A failed alert insert must also roll back its associated price. NT$6,300 is enough cheaper
+    // than the sent NT$6,500 to be stored, so the insert is actually attempted.
     await assert.rejects(db.query('select record_price_check($1, $2)', [
-      { ...history, id: randomUUID() }, { ...alert, id: 'invalid-uuid', price: 6400 },
+      { ...history, id: randomUUID() }, { ...alert, id: 'invalid-uuid', price: 6300 },
     ]));
     assert.equal((await db.query('select * from price_history')).rows.length, 3);
     await db.exec('reset role; set role anon');

@@ -18,6 +18,8 @@ export interface WebsiteJobs {
   repository(claim: WebsiteClaim): MonitorRepository;
   recipient(claim: WebsiteClaim, alert: AlertRecord): Promise<string>;
   finish(claim: WebsiteClaim, completion: WebsiteCompletion): Promise<void>;
+  /** After finish(): the owner's verified address only when this attempt just paused its rule. */
+  autoDisabledRecipient?(claim: WebsiteClaim): Promise<string | null>;
 }
 export type ScheduledNoopStatus = 'disabled' | 'no-eligible-rule' | 'daily-limit' | 'monthly-limit' | 'busy' | 'home-online' | 'source-paused';
 export type ScheduledReservation = { status: 'reserved'; jobId: string } | { status: ScheduledNoopStatus };
@@ -98,6 +100,11 @@ export class SupabaseWebsiteJobs implements ScheduledWebsiteJobs {
       p_error_code: completion.errorCode ?? null, p_email_status: completion.emailStatus,
     });
     if (error) throw new Error('Website job completion could not be saved');
+  }
+  async autoDisabledRecipient(claim: WebsiteClaim): Promise<string | null> {
+    const { data, error } = await this.client.rpc('auto_disabled_rule_recipient', { p_job_id: claim.id, p_run_id: claim.runId });
+    if (error) throw new Error('Paused-rule recipient could not be read');
+    return data == null ? null : z.string().email().parse(data);
   }
 }
 

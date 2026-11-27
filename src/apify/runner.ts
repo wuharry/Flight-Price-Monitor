@@ -6,7 +6,7 @@ import type { AlertRecord, FlightPriceResult, FlightSearch, MonitorRepository, W
 import type { EmailReceipt, NotificationSender } from '../services/email.service.js';
 import { PriceService } from '../services/price.service.js';
 import { referencePriceBasis, searchKey, searchSchema, todayTaipei, watchRuleSchema } from '../validation.js';
-import type { ScheduledNoopStatus, ScheduledWebsiteJobs, WebsiteCompletion, WebsiteJobs } from './website.js';
+import type { ScheduledNoopStatus, ScheduledWebsiteJobs, WebsiteClaim, WebsiteCompletion, WebsiteJobs } from './website.js';
 import { ProviderAccessDeniedError } from '../providers/access-denied.js';
 import { NoMatchingItineraryError } from '../providers/no-matching-itinerary.js';
 
@@ -38,7 +38,18 @@ export type ActorInput = z.infer<typeof actorInputSchema>;
 type MailConfig = ReturnType<typeof parseConfig>;
 export interface ActorEmail extends NotificationSender {
   sendPriceTest(result: FlightPriceResult, id: string): Promise<'sent' | 'preview'>;
+  sendRulePausedNotice?(rule: WatchRule, to: string, id: string): Promise<'sent' | 'preview'>;
   readonly lastReceipt?: Readonly<EmailReceipt>;
+}
+
+/** Best effort: the pause is already saved and shown on the website, so a lost notice is not retried. */
+async function noticeRulePaused(jobs: WebsiteJobs, claim: WebsiteClaim, email: ActorEmail): Promise<void> {
+  try {
+    const to = await jobs.autoDisabledRecipient?.(claim);
+    if (to && email.sendRulePausedNotice) await email.sendRulePausedNotice(claim.rule, to, 'rule-paused-' + claim.id);
+  } catch (error) {
+    console.error('[Rule pause notice failed]', error instanceof Error ? error.message : 'unknown error');
+  }
 }
 export interface ActorDependencies {
   provider: FlightProvider;
@@ -125,6 +136,8 @@ export async function runActorInput(raw: unknown, dependencies: ActorDependencie
       await jobs.finish(claim, { status: succeeded ? 'succeeded' : 'failed',
         ...(quote ? { totalPrice: quote.totalPrice, currency: quote.currency } : {}), emailStatus,
         ...(!succeeded ? { errorCode } : {}) });
+      // errorCode is reassigned inside the provider callback, which type narrowing cannot see.
+      if (!succeeded && (errorCode as WebsiteCompletion['errorCode']) === 'no-matching-itinerary') await noticeRulePaused(jobs, claim, email);
       return { ...base, status: succeeded ? 'SUCCEEDED' : 'FAILED', quote,
         job: { id: claim.id, status: succeeded ? 'succeeded' : 'failed' }, monitor: summary,
         ...(scheduled ? { scheduled: { status: succeeded ? 'checked' as const : 'failed' as const } } : {}),

@@ -1,5 +1,6 @@
 import type { RequestQueue } from 'apify';
 import type { AlertRecord, MonitorRepository, PriceHistory, WatchRule } from '../types/index.js';
+import { decideAlert } from '../services/alert.service.js';
 
 export interface PersistentStore {
   getValue<T>(key: string): Promise<T | null>;
@@ -78,16 +79,13 @@ export class ApifyRepository implements MonitorRepository {
   }
   async recordCheck(history: PriceHistory, alert?: AlertRecord): Promise<void> {
     const state = await this.load();
-    const cutoff = new Date(Date.parse(history.checkedAt) - 86400000).toISOString();
-    const duplicate = alert && state.alerts.some(row => row.watchRuleId === alert.watchRuleId &&
-      row.searchKey === alert.searchKey && row.price === alert.price &&
-      (row.status === 'pending' || (row.status === 'sent' && row.sentAt! >= cutoff)));
+    const queued = alert && decideAlert(alert, state.alerts, state.history) === 'queued';
     // Retain enough history for the maximum supported 365-day low window.
     const retainedSince = new Date(Date.parse(history.checkedAt) - 366 * 86400000).toISOString();
     await this.save({ version: 1,
       history: [...state.history.filter(row => row.checkedAt >= retainedSince), history],
       alerts: [...state.alerts.filter(row => row.status === 'pending' || row.createdAt >= retainedSince),
-        ...(alert && !duplicate ? [alert] : [])] });
+        ...(alert && queued ? [alert] : [])] });
   }
   async getPendingAlerts(): Promise<AlertRecord[]> { return (await this.load()).alerts.filter(row => row.status === 'pending'); }
   async markAlert(id: string, status: 'sent' | 'expired'): Promise<void> {

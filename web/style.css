@@ -1221,3 +1221,14 @@ footer {
 
 .fare-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .fare-actions > * { flex: 1 1 112px; text-align: center; }
+
+.fare-summary .fare-trend { color: var(--primary); font-weight: 600; font-size: 15px; }
+.fare-summary .fare-baggage { color: var(--text-muted); font-size: 14px; }
+.fare-sparkline { margin: 4px 0 0; }
+.fare-sparkline svg { display: block; width: 100%; max-width: 260px; height: 44px; }
+.fare-sparkline polyline { fill: none; stroke: var(--primary); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.fare-sparkline circle { fill: var(--accent); }
+.fare-sparkline figcaption { font-size: 13px; color: var(--text-muted); }
+.rule-paused-notice { margin: 10px 0; padding: 10px 14px; border-left: 3px solid var(--accent);
+  background: var(--accent-light); border-radius: var(--radius-sm); font-size: 15px; line-height: 1.6; }
+.notify-policy { margin: 8px 0 0; line-height: 1.6; }

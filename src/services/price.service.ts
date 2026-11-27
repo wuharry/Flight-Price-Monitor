@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FlightProvider } from '../providers/base.js';
 import type { AlertRecord, MonitorRepository, PriceHistory, WatchRule } from '../types/index.js';
 import { searchKey, todayTaipei, watchRuleSchema } from '../validation.js';
-import { checkTriggerConditions } from './alert.service.js';
+import { alertContext, checkTriggerConditions } from './alert.service.js';
 import type { NotificationSender } from './email.service.js';
 import { ProviderAccessDeniedError } from '../providers/access-denied.js';
 
@@ -27,7 +27,8 @@ export class PriceService {
     const trigger = checkTriggerConditions(rule, result.totalPrice, history, now);
     const alert: AlertRecord | undefined = trigger ? {
       id: randomUUID(), watchRuleId: rule.id, searchKey: key, price: result.totalPrice, type: trigger.type,
-      createdAt: now.toISOString(), status: 'pending', payload: { rule, result, trigger },
+      createdAt: now.toISOString(), status: 'pending',
+      payload: { rule, result, trigger, context: alertContext(rule, history, now) },
     } : undefined;
     const record: PriceHistory = { id: randomUUID(), watchRuleId: rule.id, searchKey: key,
       price: result.totalPrice, currency: result.currency, checkedAt: result.checkedAt, result };

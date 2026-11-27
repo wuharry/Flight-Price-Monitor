@@ -120,6 +120,34 @@ test('website no-matching-itinerary classification records a specific failed job
   assert.deepEqual(f.completions, [{ status: 'failed', emailStatus: 'not-triggered', errorCode: 'no-matching-itinerary' }]);
 });
 
+test('the worker whose unmatched result paused a rule sends the owner one notice after finishing', async () => {
+  for (const recipient of ['verified-owner@example.com', null, 'lookup-fails'] as const) {
+    const f = fixture(); const notices: [string, string, string][] = []; const order: string[] = [];
+    f.deps.provider = { name: 'google-flights', search: async () => { throw new NoMatchingItineraryError('google-flights'); } };
+    const finish = f.jobs.finish;
+    f.jobs.finish = async (actual, completion) => { order.push('finish'); await finish(actual, completion); };
+    f.jobs.autoDisabledRecipient = async actual => {
+      assert.equal(actual, claim); order.push('lookup');
+      if (recipient === 'lookup-fails') throw new Error('older database');
+      return recipient;
+    };
+    const create = f.deps.createEmail;
+    f.deps.createEmail = (options, owner) => Object.assign(create(options, owner), {
+      sendRulePausedNotice: async (rule: typeof claim.rule, to: string, id: string) => { notices.push([rule.id, to, id]); return 'sent' as const; } });
+    const output = await runActorInput({ action: 'website-check', jobId }, f.deps);
+    assert.equal(output.status, 'FAILED');
+    assert.deepEqual(order, ['finish', 'lookup'], 'the pause exists only after the attempt is finished');
+    assert.deepEqual(notices, recipient === 'verified-owner@example.com' ? [[ruleId, recipient, 'rule-paused-' + jobId]] : []);
+    assert.equal(f.completions.length, 1);
+  }
+  // Other failures never look for a pause.
+  const f = fixture(); let lookups = 0;
+  f.deps.provider = { name: 'google-flights', search: async () => { throw new Error('timeout'); } };
+  f.jobs.autoDisabledRecipient = async () => { lookups++; return 'verified-owner@example.com'; };
+  await runActorInput({ action: 'website-check', jobId }, f.deps);
+  assert.equal(lookups, 0);
+});
+
 test('lost completion response never repeats a website query, mail, or finish', async () => {
   const f = fixture(); let finishes = 0;
   f.jobs.finish = async () => { finishes++; throw new Error('response lost'); };

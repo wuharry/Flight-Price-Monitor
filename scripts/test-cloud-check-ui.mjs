@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { blocksManualCheck, checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from '../web/cloud-check-ui.js';
+import { blocksManualCheck, checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, pausedRuleNotice, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from '../web/cloud-check-ui.js';
+import { baggageCaption, sparkline, trendCaption } from '../web/quote-view.js';
 
 const now = Date.parse('2026-10-18T12:00:00Z');
 const rule = { provider: 'google-flights', enabled: true, departure_date: '2027-02-10' };
@@ -158,9 +159,50 @@ test('only a Google Flights quote can link to the exact public Google host and f
 
 test('mail feedback distinguishes suppression from an unmatched or historical result', () => {
   const report = reason => jobPresentation({status:'succeeded', email_status:'not-triggered', notification_reason:reason}).detail;
-  assert.match(report('duplicate-sent'), /24 小時已通知/);
-  assert.match(report('duplicate-pending'), /待處理/);
+  assert.match(report('duplicate-sent'), /7 天內已通知過相同或更低的價格/);
+  assert.match(report('duplicate-pending'), /等待寄出/);
   assert.match(report('no-alert'), /未達設定/);
   assert.doesNotMatch(report(null), /未達|未觸發/);
   assert.doesNotMatch(savedRuleMessage(rule, {...schedule,sourcePaused:true}, '2026-10-18'), /已開始追蹤/);
+});
+
+test('an automatic pause is explained only while the rule stays paused for that reason', () => {
+  const paused = { ...rule, enabled: false, disabled_reason: 'no-matching-itinerary' };
+  assert.match(pausedRuleNotice(paused), /連續 3 次查不到/);
+  assert.match(pausedRuleNotice(paused), /按「啟用」/);
+  assert.equal(pausedRuleNotice({ ...paused, enabled: true }), '');
+  assert.equal(pausedRuleNotice({ ...rule, enabled: false }), '');
+  assert.equal(pausedRuleNotice(null), '');
+});
+
+test('fare cards say baggage is extra unless the owner gave an estimate', () => {
+  assert.match(baggageCaption({}, 14291), /托運行李通常另計/);
+  assert.match(baggageCaption({ baggage_estimate: null }, 14291), /托運行李通常另計/);
+  assert.equal(baggageCaption({ baggage_estimate: '2400.00' }, 14291), '含托運行李預估約 NT$16,691（行李 NT$2,400）');
+  assert.match(baggageCaption({ baggage_estimate: 0 }, 5000), /NT\$5,000（行李 NT\$0）/);
+});
+
+test('trend lines compare with the previous and lowest comparable quotes', () => {
+  const trend = { samples: 4, latest_price: '5050', previous_price: '5100', lowest_price: '3000',
+    lowest_checked_at: '2026-09-23T04:00:00Z', daily: [] };
+  assert.deepEqual(trendCaption(trend), ['比上次便宜 NT$50', '追蹤以來最低 NT$3,000（9/23）']);
+  assert.deepEqual(trendCaption({ ...trend, previous_price: '5000', lowest_price: '5050' }), ['比上次貴 NT$50', '目前是追蹤以來最低價']);
+  assert.deepEqual(trendCaption({ ...trend, previous_price: '5050' }).slice(0, 1), ['與上次查價相同']);
+  assert.deepEqual(trendCaption({ samples: 1, latest_price: '5050', previous_price: null, lowest_price: '5050' }), []);
+  assert.deepEqual(trendCaption(undefined), []);
+});
+
+test('the sparkline spaces days by date and needs at least two days', () => {
+  assert.equal(sparkline([{ day: '2026-11-01', low: 5000 }]), null);
+  assert.equal(sparkline(null), null);
+  const line = sparkline([{ day: '2026-10-30', low: '5000' }, { day: '2026-11-02', low: '5050' }, { day: '2026-11-01', low: '5100' }], 160, 36);
+  assert.equal(line.days, 3);
+  assert.equal(line.min, 5000);
+  assert.equal(line.max, 5100);
+  const points = line.points.split(' ').map(point => point.split(',').map(Number));
+  assert.deepEqual(points.map(([x]) => x), [2, 106, 158]);
+  assert.deepEqual(points.map(([, y]) => y), [33, 3, 18]);
+  assert.deepEqual(line.last, [158, 18]);
+  const flat = sparkline([{ day: '2026-11-01', low: 5000 }, { day: '2026-11-02', low: 5000 }], 160, 36);
+  assert.equal(flat.points, '2,18 158,18');
 });

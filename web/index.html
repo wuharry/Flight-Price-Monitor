@@ -294,6 +294,11 @@
                 <input name="target_price" type="number" min="0" step="0.01" placeholder="例如：6500 (全部旅客總額)">
                 <small class="field-help" id="target-price-calc">查得參考總價不超過預算時符合通知條件</small>
               </label>
+              <label>
+                <span class="label-text">托運行李預估 (TWD，選填)</span>
+                <input name="baggage_estimate" type="number" min="0" step="1" placeholder="例如：2400 (全部旅客、來回合計)">
+                <small class="field-help">查到的票價通常不含托運行李；填了會多顯示「含行李大約多少」，不影響通知</small>
+              </label>
             </div>
 
             <!-- Advanced Notification Conditions -->
@@ -334,6 +339,7 @@
                 <span class="check-text"><strong>啟用此行程</strong>：<span id="enabled-help">雲端排程開通後會每天查價；儲存不會立即寄信</span></span>
               </label>
             </div>
+            <p class="muted small notify-policy">🔔 同一個行程通知過後，7 天內要再便宜 2%（最多 NT$200；若你在進階設定填了更小的降價門檻，就照你的）才會再寄；價格漲回預算以上、之後又跌回預算內，也會再通知。連續 3 次查不到直飛班次時，行程會自動暫停並寄信告訴你。</p>
 
             <!-- Form Actions -->
             <div class="actions form-actions">

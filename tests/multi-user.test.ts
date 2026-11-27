@@ -53,3 +53,29 @@ test('multi-user RLS blocks cross-user CRUD, history, alerts, forged owners and 
     await assert.rejects(db.query('select * from watch_rules'), /permission denied/);
   } finally { await db.close(); }
 });
+
+test('owners can keep a baggage estimate but cannot write negative ones or the server pause fields', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
+      create schema auth; create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz);
+      create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+      grant usage on schema auth to authenticated; grant execute on function auth.uid() to authenticated;`);
+    await db.exec(await readFile('src/db/schema.sql', 'utf8'));
+    await db.exec(await readFile('src/db/multi-user.sql', 'utf8'));
+    const alice = randomUUID();
+    await db.query('insert into auth.users values ($1,$2,now())', [alice, 'alice@example.com']);
+    await db.query("select set_config('request.jwt.claim.sub',$1,false)", [alice]);
+    await db.exec('set role authenticated');
+    const id = (await db.query<{id: string}>(`insert into watch_rules(user_id,provider,origin,destination,departure_date,baggage_estimate)
+      values ($1,'google-flights','TPE','NRT',current_date+30,2400) returning id`, [alice])).rows[0].id;
+    await db.query('update watch_rules set baggage_estimate=null where id=$1', [id]);
+    await db.query('update watch_rules set baggage_estimate=1800 where id=$1', [id]);
+    await assert.rejects(db.query('update watch_rules set baggage_estimate=-1 where id=$1', [id]), /Invalid monitoring|check constraint/);
+    await assert.rejects(db.query("update watch_rules set baggage_estimate='NaN' where id=$1", [id]), /Invalid monitoring|check constraint/);
+    for (const column of ['disabled_reason', 'disabled_at', 'disabled_by_job']) {
+      await assert.rejects(db.query(`update watch_rules set ${column}=null where id=$1`, [id]), /permission denied/);
+    }
+    assert.equal(Number((await db.query<{baggage_estimate: string}>('select baggage_estimate from watch_rules where id=$1', [id])).rows[0].baggage_estimate), 1800);
+  } finally { await db.close(); }
+});

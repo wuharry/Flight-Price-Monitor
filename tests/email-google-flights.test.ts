@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SendMailOptions } from 'nodemailer';
 import { parseConfig } from '../src/config.js';
-import { EmailService, renderEmail } from '../src/services/email.service.js';
+import { EmailService, renderEmail, renderRulePausedNotice } from '../src/services/email.service.js';
 import { sendGmail } from '../src/services/gmail.js';
 import type { AlertRecord, GoogleFlightsPriceResult } from '../src/types/index.js';
 
@@ -142,4 +142,39 @@ test('SMTP setup failures are sanitized and close failures do not erase confirme
       close: () => { throw new Error('SMTP private response'); } }),
   });
   assert.match(id, /^<flight-alert-[a-f0-9]{64}@gmail\.com>$/);
+});
+
+test('the email shows Taiwan time, how this fare compares, and that baggage is extra', () => {
+  const plain = renderEmail(alert()).text;
+  assert.match(plain, /查詢時間：2026\/10\/18 12:00（台灣時間）/);
+  assert.doesNotMatch(plain, /2026-10-18T04:00/);
+  assert.match(plain, /托運行李通常另外收費/);
+  const item = alert();
+  item.payload.rule = { ...item.payload.rule, targetPrice: 17000, baggageEstimate: 2400 };
+  item.payload.context = { windowDays: 30, previous: { price: 16588, checkedAt: '2026-10-17T13:05:00.000Z' },
+    lowest: { price: 15000, checkedAt: '2026-10-01T01:00:00.000Z' } };
+  const text = renderEmail(item).text;
+  assert.match(text, /上次查價：NT\$16,588（2026\/10\/17 21:05（台灣時間）），這次便宜 NT\$500/);
+  assert.match(text, /近 30 天最低：NT\$15,000（2026\/10\/01 09:00（台灣時間））/);
+  assert.match(text, /比你的預算 NT\$17,000 低 NT\$912/);
+  assert.match(text, /加上你填的托運行李預估 NT\$2,400，合計約 NT\$18,488/);
+  assert.ok(text.indexOf('上次查價') < text.indexOf('航線：'), 'comparison comes before the itinerary details');
+  item.payload.context = { windowDays: 30, lowest: { price: 16500, checkedAt: '2026-10-01T01:00:00.000Z' } };
+  item.payload.rule = { ...item.payload.rule, targetPrice: 15000 };
+  const newLow = renderEmail(item).text;
+  assert.match(newLow, /這是近 30 天查到的最低價（先前最低 NT\$16,500）/);
+  assert.match(newLow, /離你的預算 NT\$15,000 還差 NT\$1,088/);
+  assert.doesNotMatch(newLow, /上次查價|undefined|NaN/);
+});
+
+test('a paused-rule notice explains the pause and how to resume, and previews without sending', async () => {
+  const rule = { ...quote, id: 'rule-google', airline: 'MM' as const, notifyNewLow: true, newLowDays: 30, enabled: false };
+  const notice = renderRulePausedNotice(rule);
+  assert.match(notice.subject, /已暫停追蹤 TPE → NRT 2027-02-10 ～ 2027-02-16：連續 3 次查不到直飛/);
+  assert.match(notice.text, /連續 3 次都找不到樂桃航空在這個日期的直飛航班/);
+  assert.match(notice.text, /按「啟用」/);
+  assert.doesNotMatch(notice.html, /<script>/);
+  const preview = new EmailService({ ...options(), EMAIL_MODE: 'preview' });
+  assert.equal(await preview.sendRulePausedNotice(rule, 'owner@example.com', 'rule-paused-job'), 'preview');
+  assert.equal(preview.lastReceipt, undefined);
 });

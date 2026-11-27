@@ -48,7 +48,10 @@ test('claimed quotes persist the actual mail decision and leave previously sent 
     await db.query("update alerts set status='sent',sent_at=now()");
     assert.equal(await record(true), 'duplicate-sent');
     assert.equal((await db.query('select id from alerts')).rows.length, 1);
-    await db.query("update alerts set sent_at=now()-interval '25 hours'");
+    // The same fare a day later stays quiet; after 7 days it is reminded once.
+    await db.query("update alerts set created_at=now()-interval '25 hours',sent_at=now()-interval '25 hours'");
+    assert.equal(await record(true), 'duplicate-sent');
+    await db.query("update alerts set created_at=now()-interval '8 days',sent_at=now()-interval '8 days'");
     assert.equal(await record(true), 'queued');
   } finally { await db.close(); }
 });
@@ -222,4 +225,97 @@ test('Edge dispatches once only when an unclaimed home job is atomically routed 
     assert.equal(((await response.json()) as {dispatch:string}).dispatch,cloud===null?'unconfirmed':cloud?'started':'home');
     assert.equal(waits,1); assert.equal(f.posts.length,cloud?1:0);
   }
+});
+
+test('three unmatched attempts in a row pause the rule, and only the pausing worker learns the owner address', async () => {
+  const { db, alice, rules, service, asUser } = await database();
+  try {
+    const rule = rules[0];
+    let minute = 0;
+    // Each attempt is a claimed job finished by its worker; null means a quote was found.
+    const attempt = async (code: string | null) => {
+      const id = randomUUID(), run = 'run' + (++minute);
+      await db.query(`insert into cloud_check_jobs(id,watch_rule_id,user_id,trigger_source,status,run_id,created_at,started_at,expires_at)
+        values ($1,$2,$3,'scheduled','running',$4,now()+make_interval(mins=>$5),now(),now()+interval '1 day')`, [id, rule, alice, run, minute]);
+      await db.query('select finish_cloud_check_job($1,$2,$3,$4,$5,$6,$7)', code ? [id, run, 'failed', null, null, code, 'not-triggered']
+        : [id, run, 'succeeded', 5000, 'TWD', null, 'not-triggered']);
+      return { id, run };
+    };
+    const state = async () => (await db.query<{enabled:boolean;disabled_reason:string|null;disabled_by_job:string|null}>(
+      'select enabled,disabled_reason,disabled_by_job from watch_rules where id=$1', [rule])).rows[0];
+    const recipient = async (job: {id:string;run:string}) => (await db.query<{email:string|null}>(
+      'select auto_disabled_rule_recipient($1,$2) email', [job.id, job.run])).rows[0].email;
+    await service();
+    await attempt('no-matching-itinerary'); await attempt('no-matching-itinerary');
+    assert.equal((await state()).enabled, true, 'two misses are not enough');
+    await attempt(null);
+    await attempt('no-matching-itinerary'); await attempt('no-matching-itinerary');
+    assert.equal((await state()).enabled, true, 'a found quote breaks the run');
+    await attempt('worker-failed');
+    const before = await attempt('no-matching-itinerary');
+    assert.equal((await state()).enabled, true, 'another failure also breaks the run');
+    await attempt('no-matching-itinerary');
+    const pausing = await attempt('no-matching-itinerary');
+    assert.deepEqual(await state(), { enabled: false, disabled_reason: 'no-matching-itinerary', disabled_by_job: pausing.id });
+    assert.equal(await recipient(pausing), 'uncle@example.com');
+    assert.equal(await recipient({ ...pausing, run: 'other' }), null);
+    assert.equal(await recipient(before), null);
+    assert.equal((await db.query<{error_code:string}>('select error_code from cloud_check_jobs where id=$1', [pausing.id])).rows[0].error_code, 'no-matching-itinerary');
+    await asUser(alice);
+    await assert.rejects(db.query('select auto_disabled_rule_recipient($1,$2)', [pausing.id, pausing.run]), /permission denied/);
+    await assert.rejects(db.query("update watch_rules set disabled_reason=null where id=$1", [rule]), /permission denied/);
+    // Turning the rule back on clears the reason, and misses from before that no longer count.
+    await db.query('update watch_rules set enabled=true where id=$1', [rule]);
+    assert.deepEqual(await state(), { enabled: true, disabled_reason: null, disabled_by_job: null });
+    // The database clock is frozen, so date the earlier attempts before the re-enable explicitly.
+    await db.exec('reset role');
+    await db.query("update cloud_check_jobs set created_at=created_at-interval '1 day' where watch_rule_id=$1", [rule]);
+    await service();
+    await attempt('no-matching-itinerary'); await attempt('no-matching-itinerary');
+    assert.equal((await state()).enabled, true);
+    await attempt('no-matching-itinerary');
+    assert.equal((await state()).disabled_reason, 'no-matching-itinerary');
+  } finally { await db.close(); }
+});
+
+test('price trends cover only comparable owned quotes: newest, previous, lowest and each Taipei day', async () => {
+  const { db, alice, bob, rules, asUser } = await database();
+  try {
+    const [mine, theirs] = rules;
+    const quote = { provider: 'google-flights', origin: 'TPE', destination: 'NRT', departureDate: '2026-12-02', adults: 1 };
+    const add = (rule: string, price: number, hoursAgo: number, result: object = quote) => db.query(
+      "insert into price_history(watch_rule_id,price,result,checked_at) values ($1,$2,$3,now()-make_interval(hours=>$4))", [rule, price, result, hoursAgo]);
+    await add(mine, 3000, 24 * 40); // Outside the 30-day chart, still the lowest since tracking began.
+    await add(mine, 5200, 72); await add(mine, 5000, 64); // Same Taipei day (10/30): the chart keeps 5000.
+    await add(mine, 5100, 24); await add(mine, 5050, 0);
+    await add(mine, 1000, 1, { ...quote, departureDate: '2026-12-03' }); // Earlier dates: not comparable.
+    await add(theirs, 900, 1);
+    await asUser(alice);
+    const rows = (await db.query<Record<string, unknown>>('select * from dashboard_price_trends()')).rows;
+    assert.equal(rows.length, 1);
+    const trend = rows[0];
+    assert.equal(trend.watch_rule_id, mine);
+    assert.equal(trend.samples, 5);
+    assert.equal(Number(trend.latest_price), 5050);
+    assert.equal(Number(trend.previous_price), 5100);
+    assert.equal(Number(trend.lowest_price), 3000);
+    assert.deepEqual((trend.daily as {day:string;low:number}[]).map(day => [day.day, Number(day.low)]),
+      [['2026-10-30', 5000], ['2026-11-01', 5100], ['2026-11-02', 5050]]);
+    await asUser(bob);
+    const others = (await db.query<{watch_rule_id:string;samples:number}>('select * from dashboard_price_trends()')).rows;
+    assert.deepEqual(others.map(row => [row.watch_rule_id, row.samples]), [[theirs, 1]]);
+    await db.exec('reset role; set role anon');
+    await assert.rejects(db.query('select * from dashboard_price_trends()'), /permission denied/);
+  } finally { await db.close(); }
+});
+
+test('a claimed rule carries its baggage estimate to the worker', async () => {
+  const { db, alice, rules, service, reserve } = await database();
+  try {
+    await db.query('update watch_rules set baggage_estimate=2400 where id=$1', [rules[0]]);
+    await service();
+    const job = await reserve(rules[0], alice);
+    const claimed = (await db.query<{job:{watch_rule:{baggageEstimate:number}}}>("select claim_cloud_check_job($1,'runA') job", [job.jobId])).rows[0].job;
+    assert.equal(Number(claimed.watch_rule.baggageEstimate), 2400);
+  } finally { await db.close(); }
 });

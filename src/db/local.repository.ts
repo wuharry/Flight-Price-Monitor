@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AlertRecord, MonitorRepository, PriceHistory } from '../types/index.js';
 import { watchRuleSchema } from '../validation.js';
+import { decideAlert } from '../services/alert.service.js';
 
 interface Store { version: 1; history: PriceHistory[]; alerts: AlertRecord[] }
 export class LocalRepository implements MonitorRepository {
@@ -58,12 +59,9 @@ export class LocalRepository implements MonitorRepository {
   }
   async recordCheck(history: PriceHistory, alert?: AlertRecord) {
     const state = await this.load();
-    const cutoff = new Date(new Date(history.checkedAt).getTime() - 86400000).toISOString();
-    const duplicate = alert && state.alerts.some(row => row.watchRuleId === alert.watchRuleId &&
-      row.searchKey === alert.searchKey && row.price === alert.price &&
-      (row.status === 'pending' || (row.status === 'sent' && row.sentAt! >= cutoff)));
+    const queued = alert && decideAlert(alert, state.alerts, state.history) === 'queued';
     await this.save({ ...state, history: [...state.history, history],
-      alerts: alert && !duplicate ? [...state.alerts, alert] : state.alerts });
+      alerts: alert && queued ? [...state.alerts, alert] : state.alerts });
   }
   async getPendingAlerts() { return (await this.load()).alerts.filter(row => row.status === 'pending'); }
   async markAlert(id: string, status: 'sent' | 'expired') {

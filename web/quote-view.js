@@ -4,8 +4,51 @@ const taipeiTime = new Intl.DateTimeFormat('zh-TW', {
   hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
+const taipeiDay = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric' });
+
 export const money = value => 'NT$' + currency.format(value);
 export const quoteTime = value => taipeiTime.format(new Date(value)) + '（台灣時間）';
+const shortDay = value => taipeiDay.format(new Date(value));
+
+/** Google's LCC fares normally exclude checked bags; an owner estimate only changes what is shown. */
+export function baggageCaption(rule, price) {
+  const estimate = rule.baggage_estimate == null ? NaN : Number(rule.baggage_estimate);
+  return Number.isFinite(estimate) && estimate >= 0
+    ? '含托運行李預估約 ' + money(price + estimate) + '（行李 ' + money(estimate) + '）'
+    : '托運行李通常另計，以訂票頁為準';
+}
+
+/** Plain-language comparison from one dashboard_price_trends() row. */
+export function trendCaption(trend) {
+  if (!trend || !(Number(trend.latest_price) > 0)) return [];
+  const latest = Number(trend.latest_price), lines = [];
+  if (trend.previous_price != null) {
+    const change = latest - Number(trend.previous_price);
+    lines.push(change === 0 ? '與上次查價相同' : (change < 0 ? '比上次便宜 ' : '比上次貴 ') + money(Math.abs(change)));
+  }
+  const lowest = Number(trend.lowest_price);
+  if (Number(trend.samples) > 1 && Number.isFinite(lowest)) {
+    lines.push(lowest < latest ? '追蹤以來最低 ' + money(lowest) + '（' + shortDay(trend.lowest_checked_at) + '）'
+      : '目前是追蹤以來最低價');
+  }
+  return lines;
+}
+
+/** Polyline points for each Taipei day's lowest fare, spaced by date; null below two days. */
+export function sparkline(daily, width = 160, height = 36) {
+  const days = (Array.isArray(daily) ? daily : [])
+    .map(item => ({ time: Date.parse(item.day + 'T00:00:00Z'), low: Number(item.low) }))
+    .filter(item => Number.isFinite(item.time) && Number.isFinite(item.low) && item.low > 0)
+    .sort((a, b) => a.time - b.time);
+  if (days.length < 2) return null;
+  const lows = days.map(item => item.low), min = Math.min(...lows), max = Math.max(...lows);
+  const first = days[0].time, spanX = days.at(-1).time - first;
+  const round = value => Math.round(value * 10) / 10;
+  // A flat run is drawn through the middle instead of along the bottom edge.
+  const y = low => max === min ? height / 2 : height - 3 - (low - min) / (max - min) * (height - 6);
+  const points = days.map(item => [round((item.time - first) / spanX * (width - 4) + 2), round(y(item.low))]);
+  return { points: points.map(point => point.join(',')).join(' '), last: points.at(-1), min, max, days: days.length };
+}
 
 export function matchesRule(row, rule) {
   const q = row.result;

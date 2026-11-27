@@ -36,6 +36,7 @@ export class PriceRepository implements MonitorRepository {
       notifyNewLow: row.notify_new_low, newLowDays: row.new_low_days,
       dropAmount: row.drop_amount == null ? undefined : Number(row.drop_amount),
       dropPercent: row.drop_percent == null ? undefined : Number(row.drop_percent), enabled: row.enabled,
+      baggageEstimate: row.baggage_estimate == null ? undefined : Number(row.baggage_estimate),
     }));
     if (this.scope && rules.some(rule => rule.id !== this.scope!.ruleId || rule.userId !== this.scope!.userId ||
         rule.provider !== 'google-flights')) throw new Error('Website rule does not match its assigned owner');

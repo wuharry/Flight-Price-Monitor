@@ -76,6 +76,8 @@ export interface WatchRule extends FlightSearch {
   dropAmount?: number;
   dropPercent?: number;
   enabled: boolean;
+  /** Owner's checked-baggage estimate for all travellers; shown beside fares, never compared. */
+  baggageEstimate?: number;
 }
 export interface PriceHistory {
   id: string;
@@ -103,7 +105,13 @@ export interface AlertRecord {
   createdAt: string;
   sentAt?: string;
   status: 'pending' | 'sent' | 'expired';
-  payload: { rule: WatchRule; result: FlightPriceResult; trigger: AlertTrigger };
+  payload: { rule: WatchRule; result: FlightPriceResult; trigger: AlertTrigger; context?: AlertContext };
+}
+/** Comparable quotes before this check, so a notification can say whether the price is good. */
+export interface AlertContext {
+  windowDays: number;
+  lowest?: { price: number; checkedAt: string };
+  previous?: { price: number; checkedAt: string };
 }
 export interface MonitorRepository {
   getActiveRules(): Promise<WatchRule[]>;

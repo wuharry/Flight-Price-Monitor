@@ -33,6 +33,7 @@ export const watchRuleSchema = z.object({
   dropAmount: z.number().finite().positive().optional(),
   dropPercent: z.number().finite().positive().max(100).optional(),
   enabled: z.boolean().default(true),
+  baggageEstimate: z.number().finite().nonnegative().optional(),
 }).refine(validRoute, 'Invalid route or return date')
   .refine(rule => !rule.airline || rule.airline === 'IT' || rule.provider === 'google-flights',
     'Use Google Flights to monitor this airline');

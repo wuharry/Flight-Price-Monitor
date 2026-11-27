@@ -1,7 +1,7 @@
 import { airlines, googleQuoteLabel } from '../src/airlines.ts';
-import { comparableTrips, historyInsight, matchesRule, money, priceCaption, quoteTime } from './quote-view.js';
+import { baggageCaption, comparableTrips, historyInsight, matchesRule, money, priceCaption, quoteTime, sparkline, trendCaption } from './quote-view.js';
 import { createClient } from '@supabase/supabase-js';
-import { blocksManualCheck, checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from './cloud-check-ui.js';
+import { blocksManualCheck, checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, pausedRuleNotice, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from './cloud-check-ui.js';
 
 const client = createClient(__SUPABASE_URL__, __SUPABASE_KEY__);
 const $ = s => document.querySelector(s);
@@ -12,7 +12,7 @@ for (const [code, airline] of Object.entries(airlines)) {
 let user = null, rules = [], recovery = false, generation = 0, currentFilterRuleId = null;
 let noticeTimer = null;
 let historyRequest = 0;
-let cloudJobsRequest = 0, cloudJobs = new Map(), latestQuotes = new Map();
+let cloudJobsRequest = 0, cloudJobs = new Map(), latestQuotes = new Map(), trends = new Map();
 let cloudPollTimer = null, cloudPollStartedAt = 0, cloudJobsIssue = '';
 let cloudSchedule = null, scheduleRequest = 0;
 const dispatchingRules = new Set();
@@ -217,7 +217,10 @@ async function history(ruleId) {
   const version = generation;
   const request = ++historyRequest;
   currentFilterRuleId = ruleId || null;
-  let result = await client.rpc('dashboard_price_history', { p_rule_id: ruleId || null });
+  let [result, trendResult] = await Promise.all([
+    client.rpc('dashboard_price_history', { p_rule_id: ruleId || null }),
+    client.rpc('dashboard_price_trends').then(value => value, () => ({ error: true })),
+  ]);
   // An older database can still show its original bounded history during a rollout.
   const legacy = result.error?.code === 'PGRST202';
   if (legacy) {
@@ -240,6 +243,9 @@ async function history(ruleId) {
     if (rule && !updated.has(rule.id) && matchesRule(row, rule)) updated.set(rule.id, row);
   }
   latestQuotes = updated;
+  // Before the trend migration runs, cards simply show the latest quote without a trend.
+  trends = trendResult.error || !Array.isArray(trendResult.data) ? new Map()
+    : new Map(trendResult.data.map(row => [row.watch_rule_id, row]));
   renderRules();
 
   const targetRule = ruleId ? rules.find(r => r.id === ruleId) : null;
@@ -445,6 +451,7 @@ async function shareQuote(rule, row, url) {
     airlines[rule.airline ?? 'IT'].name + '｜' + getAirportLabel(rule.origin) + ' → ' + getAirportLabel(rule.destination),
     rule.departure_date + (rule.return_date ? ' ～ ' + rule.return_date + ' 來回' : ' 單程'),
     rule.adults + ' 人含稅參考總價 ' + money(row.price),
+    baggageCaption(rule, Number(row.price)),
     '查得於 ' + quoteTime(row.checked_at) + '，實際票價與行李以訂票頁為準。',
   ].join('\n');
   if (navigator.share && matchMedia('(pointer: coarse), (max-width: 600px)').matches) {
@@ -458,6 +465,29 @@ async function shareQuote(rule, row, url) {
   } catch {
     window.prompt('請複製以下行程與報價', message);
   }
+}
+
+// Each Taipei day's lowest comparable fare over the last 30 days, drawn without a chart library
+// (the page's content security policy allows only same-origin scripts).
+function trendChart(trend) {
+  const line = sparkline(trend?.daily);
+  if (!line) return null;
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('viewBox', '0 0 160 36');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `近 30 天每日最低價走勢，最低 ${money(line.min)}，最高 ${money(line.max)}`);
+  const path = document.createElementNS(svgNs, 'polyline');
+  path.setAttribute('points', line.points);
+  const dot = document.createElementNS(svgNs, 'circle');
+  dot.setAttribute('cx', String(line.last[0]));
+  dot.setAttribute('cy', String(line.last[1]));
+  dot.setAttribute('r', '2.5');
+  svg.append(path, dot);
+  const figure = node('figure', '', 'fare-sparkline');
+  figure.append(svg, node('figcaption', line.min === line.max
+    ? `近 30 天每日最低都是 ${money(line.min)}` : `近 30 天每日最低 ${money(line.min)}～${money(line.max)}`));
+  return figure;
 }
 
 function renderComparisons() {
@@ -475,7 +505,7 @@ function renderComparisons() {
       const times = (row.result.legs ?? []).map(leg =>
         [leg.origin, leg.departureTimeLabel, '→', leg.destination, leg.arrivalTimeLabel].join(' ')).join(' ／ ');
       line.append(node('strong', airlines[rule.airline ?? 'IT'].name), node('strong', money(row.price)),
-        node('small', (times || '未記錄航班時間') + ' · 查得於 ' + quoteTime(row.checked_at)));
+        node('small', (times || '未記錄航班時間') + ' · ' + baggageCaption(rule, Number(row.price)) + ' · 查得於 ' + quoteTime(row.checked_at)));
       section.append(line);
     }
     list.append(section);
@@ -511,7 +541,8 @@ function renderRules() {
     );
     titleGroup.append(routeSpan);
 
-    const badge = node('span', isRuleScheduled(r, cloudSchedule, todayTaipei()) ? '● 每日查價' : r.enabled ? '● 已啟用' : '○ 已暫停', `badge ${r.enabled ? 'badge-active' : 'badge-paused'}`);
+    const paused = pausedRuleNotice(r);
+    const badge = node('span', isRuleScheduled(r, cloudSchedule, todayTaipei()) ? '● 每日查價' : r.enabled ? '● 已啟用' : paused ? '○ 已自動暫停' : '○ 已暫停', `badge ${r.enabled ? 'badge-active' : 'badge-paused'}`);
     header.append(titleGroup, badge);
 
     // Details List
@@ -676,12 +707,18 @@ function renderRules() {
     }
     if (!fareActions.childElementCount) buttons.append(bookLink);
     card.append(header);
+    if (paused) card.append(node('p', paused, 'rule-paused-notice'));
     if (quote) {
       const summary = node('div', '', 'fare-summary');
       summary.append(node('span', r.adults + ' 人' + (r.return_date ? '來回' : '單程') + '含稅參考總價'),
         node('strong', money(quote.price)));
       const caption = priceCaption(r, Number(quote.price));
       if (caption) summary.append(node('span', caption));
+      const trend = trends.get(r.id);
+      for (const line of trendCaption(trend)) summary.append(node('span', line, 'fare-trend'));
+      const chart = trendChart(trend);
+      if (chart) summary.append(chart);
+      summary.append(node('span', baggageCaption(r, Number(quote.price)), 'fare-baggage'));
       summary.append(node('small', '報價查得於 ' + quoteTime(quote.checked_at)));
       card.append(summary);
       if (fareActions.childElementCount) card.append(fareActions);
@@ -702,6 +739,7 @@ async function showSession(session, event) {
   cloudPollStartedAt = 0;
   cloudJobs = new Map();
   latestQuotes = new Map();
+  trends = new Map();
   dispatchingRules.clear();
   cloudJobsIssue = '';
   cloudSchedule = null;
@@ -888,9 +926,12 @@ form.onsubmit = e => {
     const id = values.id;
     delete values.id;
 
-    for (const k of ['adults', 'target_price', 'new_low_days', 'drop_amount', 'drop_percent']) {
-      values[k] = values[k] === '' ? null : Number(values[k]);
+    for (const k of ['adults', 'target_price', 'new_low_days', 'drop_amount', 'drop_percent', 'baggage_estimate']) {
+      values[k] = values[k] === '' || values[k] === undefined ? null : Number(values[k]);
     }
+    // A database without the baggage column rejects the field, so send it only when set or already stored.
+    const editing = id ? rules.find(rule => rule.id === id) : null;
+    if (values.baggage_estimate === null && !(editing && 'baggage_estimate' in editing)) delete values.baggage_estimate;
     values.origin = (values.origin || '').trim().toUpperCase();
     values.destination = (values.destination || '').trim().toUpperCase();
     values.return_date ||= null;
@@ -903,9 +944,16 @@ form.onsubmit = e => {
     if (values.return_date && values.return_date < values.departure_date) throw Error('回程日期不能早於出發日期');
     if (values.departure_date < todayTaipei() && values.enabled) throw Error('出發日期不能早於今天');
 
-    const result = id
-      ? await client.from('watch_rules').update(values).eq('id', id).select('id').single()
-      : await client.from('watch_rules').insert({ ...values, user_id: user.id, provider: 'google-flights', currency: 'TWD' }).select('id').single();
+    const save = payload => id
+      ? client.from('watch_rules').update(payload).eq('id', id).select('id').single()
+      : client.from('watch_rules').insert({ ...payload, user_id: user.id, provider: 'google-flights', currency: 'TWD' }).select('id').single();
+    let result = await save(values);
+    // Until the database migration runs, keep saving the trip and say the estimate was not kept.
+    const baggageSkipped = ['PGRST204', '42501'].includes(result.error?.code) && 'baggage_estimate' in values;
+    if (baggageSkipped) {
+      delete values.baggage_estimate;
+      result = await save(values);
+    }
 
     const data = check(result);
     form.elements.id.value = data.id;
@@ -915,7 +963,8 @@ form.onsubmit = e => {
     $('#reset-rule').textContent = '取消編輯';
     await load();
     [...document.querySelectorAll('.watch')].find(card => card.dataset.id === data.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    notice(savedRuleMessage({ ...values, provider: id ? rules.find(rule => rule.id === data.id)?.provider : 'google-flights' }, cloudSchedule, todayTaipei(), user?.email));
+    const saved = savedRuleMessage({ ...values, provider: id ? rules.find(rule => rule.id === data.id)?.provider : 'google-flights' }, cloudSchedule, todayTaipei(), user?.email);
+    notice(baggageSkipped ? saved + '（資料庫尚未更新，這次沒有存到行李預估。）' : saved);
   });
 };
 

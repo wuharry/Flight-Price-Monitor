@@ -73,6 +73,12 @@ export function isActiveJob(job, now = Date.now()) {
   return !!job && ACTIVE_STATUSES.has(job.status) && Date.parse(job.expires_at) > now;
 }
 
+/** Shown on a rule that auto_disable_unmatched_rule() paused; empty once the owner re-enables it. */
+export function pausedRuleNotice(rule) {
+  if (!rule || rule.enabled || rule.disabled_reason !== 'no-matching-itinerary') return '';
+  return '已自動暫停：連續 3 次查不到這個日期的直飛航班。為了不浪費每天的查價次數先停用；確認日期或航空公司後，按「啟用」就會重新追蹤。';
+}
+
 export function checkUnavailableReason(rule, today) {
   if (rule.provider !== 'google-flights') return '這是舊版行程，請複製為新行程後儲存，再使用雲端查價。';
   if (!rule.enabled) return '此行程已暫停，請先啟用。';
@@ -138,9 +144,9 @@ export function jobPresentation(job, now = Date.now(), { rule, schedule } = {}) 
   const title = Number.isFinite(price) && price > 0 ? `參考含稅總價 NT$ ${price.toLocaleString('zh-TW')}` : '查價完成';
   let detail;
   if (job.email_status === 'preview') detail = '目前是預覽模式，沒有寄出郵件。';
-  else if (job.notification_reason === 'duplicate-sent') detail = '過去 24 小時已通知過相同價格，本次略過重複通知。';
+  else if (job.notification_reason === 'duplicate-sent') detail = '7 天內已通知過相同或更低的價格，這次沒有再便宜，不重複寄信。';
   else if (job.notification_reason === 'duplicate-pending') detail = job.email_status === 'accepted'
-    ? '相同價格已有通知，本輪寄信服務已接受郵件。' : '相同價格已有待處理通知，本次未重複建立。';
+    ? '已有一封通知在等待寄出，本輪寄信服務已接受郵件。' : '已有一封通知在等待寄出，這次不重複建立。';
   else if (job.notification_reason === 'no-alert') detail = job.email_status === 'accepted'
     ? '本次票價未達通知條件。本輪另有先前的通知已交給寄信服務。' : '本次票價未達設定的通知條件。';
   else if (job.email_status === 'accepted') detail = '通知已交給寄信服務，這不代表已送達收件匣。';

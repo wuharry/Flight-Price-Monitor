@@ -22,6 +22,14 @@ alter table public.watch_rules add column if not exists airline text not null de
   check (airline in ('IT', 'MM', 'TR', 'UO', '7C') and (airline = 'IT' or provider = 'google-flights'));
 alter table public.watch_rules add column if not exists currency text not null default 'TWD';
 alter table public.watch_rules add column if not exists new_low_days integer not null default 30;
+-- Optional checked-baggage estimate for all travellers. It is shown beside fares; alerts ignore it.
+alter table public.watch_rules add column if not exists baggage_estimate numeric(10,2)
+  check (baggage_estimate is null or (baggage_estimate >= 0 and baggage_estimate::text <> 'NaN'));
+-- Written only by the job-completion RPC after repeated "no matching itinerary" results.
+alter table public.watch_rules add column if not exists disabled_reason text
+  check (disabled_reason in ('no-matching-itinerary'));
+alter table public.watch_rules add column if not exists disabled_at timestamptz;
+alter table public.watch_rules add column if not exists disabled_by_job uuid;
 
 create table if not exists public.price_history (
   id uuid primary key default gen_random_uuid(),
@@ -53,6 +61,7 @@ alter table public.alerts add column if not exists created_at timestamptz not nu
 alter table public.alerts add column if not exists payload jsonb;
 create index if not exists alerts_pending on public.alerts(status, created_at);
 create index if not exists alerts_dedupe on public.alerts(watch_rule_id, search_key, price, sent_at desc);
+create index if not exists alerts_rule_created on public.alerts(watch_rule_id, search_key, created_at desc);
 
 -- Extra operational table: prevents overlap between deployments / manual runs.
 create table if not exists public.monitor_locks (
@@ -80,7 +89,7 @@ $$;
 
 create or replace function public.store_price_check(p_history jsonb, p_alert jsonb)
 returns text language plpgsql security invoker set search_path = public as $$
-declare previous_status text;
+declare previous public.alerts; v_target numeric;
 begin
   -- Serializes the dedupe check with its insert even if another caller uses the RPC.
   perform pg_advisory_xact_lock(hashtextextended(p_history->>'watchRuleId', 0));
@@ -92,12 +101,26 @@ begin
     (p_history->'result'->>'taxAndFees')::numeric, p_history->'result');
 
   if p_alert is null or p_alert = 'null'::jsonb then return 'no-alert'; end if;
-  select status into previous_status from public.alerts
-    where watch_rule_id = (p_alert->>'watchRuleId')::uuid
-      and search_key = p_alert->>'searchKey' and price = (p_alert->>'price')::numeric
-      and (status = 'pending' or (status = 'sent' and sent_at >= (p_history->>'checkedAt')::timestamptz - interval '24 hours'))
-    order by sent_at desc nulls last limit 1;
-  if found then return 'duplicate-' || previous_status; end if;
+  -- Same rule as decideAlert() in src/services/alert.service.ts. Within 7 days of the last pending or
+  -- sent notification, notify again only when the price fell by 2% of that price (at most NT$200, or
+  -- the owner's smaller drop threshold), or when a budget alert follows a check above the budget.
+  select * into previous from public.alerts
+    where watch_rule_id = (p_alert->>'watchRuleId')::uuid and search_key = p_alert->>'searchKey'
+      and status in ('pending', 'sent')
+      and created_at > (p_alert->>'createdAt')::timestamptz - interval '7 days'
+    order by created_at desc limit 1;
+  if found then
+    v_target := (p_alert->'payload'->'rule'->>'targetPrice')::numeric;
+    -- least() skips the thresholds an owner left empty (NULL).
+    if (p_alert->>'price')::numeric > previous.price - least(200, ceil(previous.price * 2 / 100),
+      (p_alert->'payload'->'rule'->>'dropAmount')::numeric,
+      ceil(previous.price * (p_alert->'payload'->'rule'->>'dropPercent')::numeric / 100)) and not (
+      p_alert->>'type' = 'below_target' and v_target is not null and exists (
+        select 1 from public.price_history h where h.watch_rule_id = previous.watch_rule_id
+          and h.search_key = previous.search_key and h.price > v_target
+          and h.checked_at > previous.created_at and h.checked_at < (p_history->>'checkedAt')::timestamptz))
+    then return 'duplicate-' || previous.status; end if;
+  end if;
   insert into public.alerts(id, watch_rule_id, search_key, price, type, message, status, created_at, payload, sent_at)
     values ((p_alert->>'id')::uuid, (p_alert->>'watchRuleId')::uuid, p_alert->>'searchKey',
       (p_alert->>'price')::numeric, p_alert->>'type', p_alert->'payload'->'trigger'->>'reason', 'pending',
