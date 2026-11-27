@@ -78,8 +78,9 @@ returns void language sql security invoker set search_path = public as $$
   delete from public.monitor_locks where name = 'monitor' and owner = p_owner;
 $$;
 
-create or replace function public.record_price_check(p_history jsonb, p_alert jsonb default null)
-returns void language plpgsql security invoker set search_path = public as $$
+create or replace function public.store_price_check(p_history jsonb, p_alert jsonb)
+returns text language plpgsql security invoker set search_path = public as $$
+declare previous_status text;
 begin
   -- Serializes the dedupe check with its insert even if another caller uses the RPC.
   perform pg_advisory_xact_lock(hashtextextended(p_history->>'watchRuleId', 0));
@@ -90,18 +91,29 @@ begin
     (p_history->'result'->>'outboundPrice')::numeric, (p_history->'result'->>'inboundPrice')::numeric,
     (p_history->'result'->>'taxAndFees')::numeric, p_history->'result');
 
-  if p_alert is not null and p_alert <> 'null'::jsonb and not exists (
-    select 1 from public.alerts where watch_rule_id = (p_alert->>'watchRuleId')::uuid
+  if p_alert is null or p_alert = 'null'::jsonb then return 'no-alert'; end if;
+  select status into previous_status from public.alerts
+    where watch_rule_id = (p_alert->>'watchRuleId')::uuid
       and search_key = p_alert->>'searchKey' and price = (p_alert->>'price')::numeric
       and (status = 'pending' or (status = 'sent' and sent_at >= (p_history->>'checkedAt')::timestamptz - interval '24 hours'))
-  ) then
-    insert into public.alerts(id, watch_rule_id, search_key, price, type, message, status, created_at, payload, sent_at)
+    order by sent_at desc nulls last limit 1;
+  if found then return 'duplicate-' || previous_status; end if;
+  insert into public.alerts(id, watch_rule_id, search_key, price, type, message, status, created_at, payload, sent_at)
     values ((p_alert->>'id')::uuid, (p_alert->>'watchRuleId')::uuid, p_alert->>'searchKey',
       (p_alert->>'price')::numeric, p_alert->>'type', p_alert->'payload'->'trigger'->>'reason', 'pending',
       (p_alert->>'createdAt')::timestamptz, p_alert->'payload', null);
-  end if;
+  return 'queued';
 end;
 $$;
+-- Keep the original void RPC contract for older and standalone workers.
+create or replace function public.record_price_check(p_history jsonb, p_alert jsonb default null)
+returns void language plpgsql security invoker set search_path=public as $$
+begin
+  perform public.store_price_check(p_history,p_alert);
+end;
+$$;
+revoke all on function public.store_price_check(jsonb,jsonb) from public,anon,authenticated;
+grant execute on function public.store_price_check(jsonb,jsonb) to service_role;
 
 alter table public.watch_rules enable row level security;
 alter table public.price_history enable row level security;

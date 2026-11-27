@@ -1,4 +1,5 @@
 import { airlines, googleQuoteLabel } from '../src/airlines.ts';
+import { comparableTrips, historyInsight, matchesRule, money, priceCaption, quoteTime } from './quote-view.js';
 import { createClient } from '@supabase/supabase-js';
 import { blocksManualCheck, checkUnavailableReason, cloudErrorMessage, isActiveJob, isRuleScheduled, jobPresentation, normalizeScheduleStatus, savedRuleMessage, schedulePresentation, trustedGoogleBookingUrl } from './cloud-check-ui.js';
 
@@ -172,15 +173,6 @@ function setTripType(type) {
   }
 }
 
-function matchingQuoteUrl(rule) {
-  const quote = latestQuotes.get(rule.id);
-  if (!quote || rule.provider !== quote.provider || (quote.airline ?? 'IT') !== (rule.airline ?? 'IT') ||
-      quote.origin !== rule.origin || quote.destination !== rule.destination ||
-      quote.departureDate !== rule.departure_date || (quote.returnDate ?? null) !== rule.return_date ||
-      quote.adults !== rule.adults) return null;
-  return trustedGoogleBookingUrl(quote);
-}
-
 function getAirlineUrl(r) {
   if (r.airline && r.airline !== 'IT') return airlines[r.airline].website;
   const params = new URLSearchParams({
@@ -225,11 +217,30 @@ async function history(ruleId) {
   const version = generation;
   const request = ++historyRequest;
   currentFilterRuleId = ruleId || null;
-  let query = client.from('price_history').select('id,watch_rule_id,price,currency,checked_at,result').order('checked_at', { ascending: false }).limit(100);
-  if (ruleId) query = query.eq('watch_rule_id', ruleId);
-  const result = await query;
+  let result = await client.rpc('dashboard_price_history', { p_rule_id: ruleId || null });
+  // An older database can still show its original bounded history during a rollout.
+  const legacy = result.error?.code === 'PGRST202';
+  if (legacy) {
+    let query = client.from('price_history').select('id,watch_rule_id,price,currency,checked_at,result').order('checked_at', { ascending: false }).limit(100);
+    if (ruleId) query = query.eq('watch_rule_id', ruleId);
+    result = await query;
+  }
   if (version !== generation || request !== historyRequest || !user) return;
-  const data = check(result);
+  const rows = check(result);
+  const data = rows.filter(row => row.in_history !== false);
+  const updated = new Map();
+  if (legacy && ruleId) {
+    for (const rule of rules) {
+      const cached = latestQuotes.get(rule.id);
+      if (cached && rule.id !== ruleId && matchesRule(cached, rule)) updated.set(rule.id, cached);
+    }
+  }
+  for (const row of rows) {
+    const rule = rules.find(rule => rule.id === row.watch_rule_id);
+    if (rule && !updated.has(rule.id) && matchesRule(row, rule)) updated.set(rule.id, row);
+  }
+  latestQuotes = updated;
+  renderRules();
 
   const targetRule = ruleId ? rules.find(r => r.id === ruleId) : null;
   const historyTitle = $('#history-title');
@@ -241,6 +252,10 @@ async function history(ruleId) {
     historyTitle.textContent = '最近票價';
     if (clearBtn) clearBtn.hidden = true;
   }
+
+  const insight = $('#history-insight');
+  insight.hidden = !targetRule;
+  insight.textContent = targetRule ? historyInsight(data.filter(row => matchesRule(row, targetRule))) : '';
 
   // Highlight selected card
   document.querySelectorAll('.watch').forEach(el => {
@@ -260,10 +275,9 @@ async function history(ruleId) {
 
   for (const row of data) {
     const rule = row.result || rules.find(r => r.id === row.watch_rule_id);
-    if (row.result && !latestQuotes.has(row.watch_rule_id)) latestQuotes.set(row.watch_rule_id, row.result);
     const tr = node('tr', '');
     const routeText = rule ? `${getAirportLabel(rule.origin)} ➔ ${getAirportLabel(rule.destination)}` : '航班';
-    const dateText = new Date(row.checked_at).toLocaleString('zh-TW', { hour12: false });
+    const dateText = quoteTime(row.checked_at);
     const priceText = `NT$ ${Number(row.price).toLocaleString('zh-TW')}`;
 
     const tdRoute = node('td', routeText);
@@ -301,7 +315,7 @@ function scheduleCloudPolling() {
   }, 3000);
 }
 
-async function refreshCloudJobs({ latest = false } = {}) {
+async function refreshCloudJobs({ latest = false, refreshHistory = true } = {}) {
   if (!user || !rules.length) return;
   const version = generation, request = ++cloudJobsRequest;
   const previous = new Map(cloudJobs);
@@ -322,10 +336,12 @@ async function refreshCloudJobs({ latest = false } = {}) {
   const next = latest ? new Map() : new Map(previous);
   for (const result of results) for (const job of result.data) next.set(job.watch_rule_id, job);
   cloudJobs = next;
-  const completed = [...next.values()].some(job => !isActiveJob(job) && previous.get(job.watch_rule_id)?.id === job.id && isActiveJob(previous.get(job.watch_rule_id)));
-  if (completed) {
-    latestQuotes.clear();
-    try { await history(currentFilterRuleId); } catch { /* Existing result remains visible on a temporary history read failure. */ }
+  const completed = [...next.values()].some(job => {
+    const old = previous.get(job.watch_rule_id);
+    return !isActiveJob(job) && (old?.id !== job.id || old?.status !== job.status);
+  });
+  if (completed && refreshHistory) {
+    try { await history(currentFilterRuleId); } catch { /* Keep the dated previous quote until a refresh succeeds. */ }
   }
 }
 
@@ -370,8 +386,11 @@ async function startCloudCheck(rule) {
 
 function renderScheduleState() {
   const view = schedulePresentation(cloudSchedule);
-  $('#schedule-title').textContent = view.title;
-  $('#schedule-detail').textContent = view.detail;
+  $('#schedule-title').textContent = view.mode === 'enabled' ? '自動追蹤已開啟' : view.title;
+  $('#schedule-message').textContent = view.mode === 'enabled' ? '儲存並啟用行程後，可以關閉網頁。' : view.detail;
+  const details = $('#schedule-detail');
+  details.textContent = view.title + '。' + view.detail;
+  details.closest('details').hidden = view.mode !== 'enabled';
   $('#active-label').textContent = view.mode === 'enabled' ? '每日查價行程' : '可查價行程';
   $('#dashboard-intro').textContent = view.mode === 'enabled'
     ? '填行程 → 啟用並儲存。系統會依下方排程查價，符合條件時寄信。'
@@ -408,13 +427,59 @@ async function load() {
   const data = check(await client.from('watch_rules').select('*').order('created_at', { ascending: false }).limit(10));
   if (version !== generation || !user) return;
   rules = data;
-  latestQuotes.clear();
-  await refreshCloudJobs({ latest: true });
+  await refreshCloudJobs({ latest: true, refreshHistory: false });
   if (version !== generation || !user) return;
   await history(currentFilterRuleId);
   if (version !== generation || !user) return;
   renderRules();
   scheduleCloudPolling();
+}
+
+async function shareQuote(rule, row, url) {
+  const publicUrl = new URL(url);
+  for (const key of [...publicUrl.searchParams.keys()]) {
+    if (!['tfs','tfu','hl','gl','curr'].includes(key)) publicUrl.searchParams.delete(key);
+  }
+  publicUrl.hash = '';
+  const text = [
+    airlines[rule.airline ?? 'IT'].name + '｜' + getAirportLabel(rule.origin) + ' → ' + getAirportLabel(rule.destination),
+    rule.departure_date + (rule.return_date ? ' ～ ' + rule.return_date + ' 來回' : ' 單程'),
+    rule.adults + ' 人含稅參考總價 ' + money(row.price),
+    '查得於 ' + quoteTime(row.checked_at) + '，實際票價與行李以訂票頁為準。',
+  ].join('\n');
+  if (navigator.share && matchMedia('(pointer: coarse), (max-width: 600px)').matches) {
+    try { await navigator.share({ text, url: publicUrl.href }); return; }
+    catch (error) { if (error.name === 'AbortError') return; }
+  }
+  const message = text + '\n' + publicUrl.href;
+  try {
+    await navigator.clipboard.writeText(message);
+    notice('已複製行程與報價，可以貼到 LINE。');
+  } catch {
+    window.prompt('請複製以下行程與報價', message);
+  }
+}
+
+function renderComparisons() {
+  const groups = comparableTrips(rules, latestQuotes);
+  $('#comparison').hidden = !groups.length;
+  const list = $('#comparison-groups');
+  list.replaceChildren();
+  for (const group of groups) {
+    const trip = group[0].rule;
+    const section = node('section', '', 'compare-trip');
+    section.append(node('h3', getAirportLabel(trip.origin) + ' → ' + getAirportLabel(trip.destination) + ' · ' + trip.adults + ' 人'),
+      node('p', trip.departure_date + (trip.return_date ? ' ～ ' + trip.return_date : ' 單程'), 'muted small'));
+    for (const { rule, row } of group) {
+      const line = node('div', '', 'compare-fare');
+      const times = (row.result.legs ?? []).map(leg =>
+        [leg.origin, leg.departureTimeLabel, '→', leg.destination, leg.arrivalTimeLabel].join(' ')).join(' ／ ');
+      line.append(node('strong', airlines[rule.airline ?? 'IT'].name), node('strong', money(row.price)),
+        node('small', (times || '未記錄航班時間') + ' · 查得於 ' + quoteTime(row.checked_at)));
+      section.append(line);
+    }
+    list.append(section);
+  }
 }
 
 function renderRules() {
@@ -424,6 +489,7 @@ function renderRules() {
   const countBadge = $('#list-count-badge');
   if (countBadge) countBadge.textContent = `已儲存 ${rules.length} / 10 組`;
 
+  renderComparisons();
   $('#rules').replaceChildren();
   if (!rules.length) {
     $('#rules').append(node('p', '還沒有行程。\n請填寫下方或右側表單，啟用並儲存，再確認上方排程狀態。', 'empty'));
@@ -475,12 +541,14 @@ function renderRules() {
     const priceRow = node('div', '', 'watch-detail-row');
     const priceIcon = node('span', '🎯', 'watch-detail-icon');
     let priceText = r.target_price == null ? '未設預算目標' : `目標 NT$ ${Number(r.target_price).toLocaleString('zh-TW')}`;
-    if (r.target_price && r.adults > 1) {
+    if (!latestQuotes.has(r.id) && r.target_price && r.adults > 1) {
       priceText += ` (平均每人約 NT$ ${Math.round(r.target_price / r.adults).toLocaleString('zh-TW')})`;
     }
     priceRow.append(priceIcon, node('span', priceText, r.target_price ? 'watch-target-tag' : ''));
 
-    details.append(dateRow, paxRow, priceRow);
+    details.append(dateRow);
+    if (!latestQuotes.has(r.id)) details.append(paxRow);
+    details.append(priceRow);
     details.append(node('div', r.provider === 'google-flights' ? '來源：' + googleQuoteLabel(r.airline) : '來源：舊版虎航查價', 'watch-source'));
 
     // Conditions row
@@ -533,7 +601,10 @@ function renderRules() {
 
     const view = node('button', '票價紀錄', 'secondary');
     view.type = 'button';
-    view.onclick = () => action(view, () => history(r.id));
+    view.onclick = () => action(view, async () => {
+      await history(r.id);
+      if (currentFilterRuleId === r.id) $('#history-title').focus();
+    });
 
     const toggle = node('button', r.enabled ? '停用' : '啟用', 'secondary');
     toggle.type = 'button';
@@ -543,7 +614,7 @@ function renderRules() {
         if (form.elements.id.value === r.id) form.elements.enabled.checked = !r.enabled;
         await load();
         notice(r.enabled ? '已停用此行程；不再開始新的每日查價，已執行中的查詢仍會繼續。'
-          : savedRuleMessage({ ...r, enabled: true }, cloudSchedule, todayTaipei()));
+          : savedRuleMessage({ ...r, enabled: true }, cloudSchedule, todayTaipei(), user?.email));
       }
     });
 
@@ -560,7 +631,8 @@ function renderRules() {
       });
     };
 
-    const quoteUrl = matchingQuoteUrl(r);
+    const quote = latestQuotes.get(r.id);
+    const quoteUrl = trustedGoogleBookingUrl(quote?.result);
     const airlineName = airlines[r.airline ?? 'IT'].name;
     const bookLink = node('a', quoteUrl ? '查看參考行程 ↗' : airlineName + '官網 ↗', 'airline-link-btn');
     bookLink.href = quoteUrl ?? getAirlineUrl(r);
@@ -575,8 +647,10 @@ function renderRules() {
       : jobPresentation(currentJob, Date.now(), { rule: r, schedule: cloudSchedule });
     const outcome = node('div', '', `cloud-job-status cloud-job-${presentation.tone}`);
     outcome.setAttribute('role', 'status');
-    outcome.append(node('strong', presentation.title), node('p', presentation.detail));
-    if (currentJob?.finished_at) outcome.append(node('small', `查詢時間：${new Date(currentJob.finished_at).toLocaleString('zh-TW', { hour12: false })}`));
+    const showPriceInCard = quote && currentJob?.status === 'succeeded' &&
+      Number(currentJob.total_price) === Number(quote.price) && !presentation.title.startsWith('先前查價');
+    outcome.append(node('strong', showPriceInCard ? '最近查價已完成' : presentation.title), node('p', presentation.detail));
+    if (currentJob?.finished_at) outcome.append(node('small', '工作完成於 ' + quoteTime(currentJob.finished_at)));
     checkArea.append(outcome);
     if (unavailable) checkArea.append(node('p', unavailable, 'muted small'));
     if (cloudJobsIssue) checkArea.append(node('p', cloudJobsIssue, 'cloud-status-warning'));
@@ -592,8 +666,27 @@ function renderRules() {
       };
       checkArea.append(copy);
     }
-    buttons.append(edit, view, toggle, remove, bookLink);
-    card.append(header, details);
+    buttons.append(edit, view, toggle, remove);
+    const fareActions = node('div', '', 'fare-actions');
+    if (quoteUrl && quote) {
+      const share = node('button', '分享給家人', 'secondary');
+      share.type = 'button';
+      share.onclick = () => action(share, () => shareQuote(r, quote, quoteUrl));
+      fareActions.append(bookLink, share);
+    }
+    if (!fareActions.childElementCount) buttons.append(bookLink);
+    card.append(header);
+    if (quote) {
+      const summary = node('div', '', 'fare-summary');
+      summary.append(node('span', r.adults + ' 人' + (r.return_date ? '來回' : '單程') + '含稅參考總價'),
+        node('strong', money(quote.price)));
+      const caption = priceCaption(r, Number(quote.price));
+      if (caption) summary.append(node('span', caption));
+      summary.append(node('small', '報價查得於 ' + quoteTime(quote.checked_at)));
+      card.append(summary);
+      if (fareActions.childElementCount) card.append(fareActions);
+    }
+    card.append(details);
     if (conditionsRow.children.length) card.append(conditionsRow);
     card.append(checkArea, buttons);
     $('#rules').append(card);
@@ -629,6 +722,8 @@ async function showSession(session, event) {
   rules = [];
   $('#rules').replaceChildren();
   $('#history').replaceChildren();
+  $('#history-insight').hidden = true;
+  renderComparisons();
   resetRule();
 
   if (user && !recovery) {
@@ -820,7 +915,7 @@ form.onsubmit = e => {
     $('#reset-rule').textContent = '取消編輯';
     await load();
     [...document.querySelectorAll('.watch')].find(card => card.dataset.id === data.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    notice(savedRuleMessage({ ...values, provider: id ? rules.find(rule => rule.id === data.id)?.provider : 'google-flights' }, cloudSchedule, todayTaipei()));
+    notice(savedRuleMessage({ ...values, provider: id ? rules.find(rule => rule.id === data.id)?.provider : 'google-flights' }, cloudSchedule, todayTaipei(), user?.email));
   });
 };
 

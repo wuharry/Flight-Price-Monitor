@@ -28,6 +28,54 @@ async function database() {
   return { db, alice, bob, unverified, rules, service, asUser, reserve };
 }
 
+test('claimed quotes persist the actual mail decision and leave previously sent alerts intact', async () => {
+  const { db, alice, rules, service, reserve } = await database();
+  try {
+    await service();
+    const rule = rules[0], job = await reserve(rule, alice);
+    await db.query("select claim_cloud_check_job($1,'runA')", [job.jobId]);
+    const record = async (hasAlert: boolean) => {
+      const history = {id: randomUUID(), watchRuleId: rule, price: 5200, searchKey: 'sample', currency:'TWD',
+        checkedAt: '2026-11-02T04:00:00Z', result: {}};
+      const alert = hasAlert ? {id: randomUUID(), watchRuleId:rule, price:5200, searchKey:'sample',
+        type:'below_target', createdAt:history.checkedAt, payload:{trigger:{reason:'within budget'}}} : null;
+      await db.query("select record_claimed_price_check($1,'runA',$2,$3,$4)", [job.jobId, alice, history, alert]);
+      return (await db.query<{reason:string}>('select notification_reason reason from cloud_check_jobs where id=$1',[job.jobId])).rows[0].reason;
+    };
+    assert.equal(await record(false), 'no-alert');
+    assert.equal(await record(true), 'queued');
+    assert.equal(await record(true), 'duplicate-pending');
+    await db.query("update alerts set status='sent',sent_at=now()");
+    assert.equal(await record(true), 'duplicate-sent');
+    assert.equal((await db.query('select id from alerts')).rows.length, 1);
+    await db.query("update alerts set sent_at=now()-interval '25 hours'");
+    assert.equal(await record(true), 'queued');
+  } finally { await db.close(); }
+});
+
+test('dashboard keeps sparse matching fares outside the latest 100 and respects ownership', async () => {
+  const { db, alice, bob, rules, asUser } = await database();
+  try {
+    const [sparse, other] = rules, busy = randomUUID();
+    await db.query("insert into watch_rules(id,user_id,provider,origin,destination,departure_date) values ($1,$2,'google-flights','TPE','NRT',now()::date+30)", [busy,alice]);
+    const quote = {provider:'google-flights', origin:'TPE', destination:'NRT', departureDate:'2026-12-02', adults:1};
+    await db.query("insert into price_history(watch_rule_id,price,result,checked_at) values ($1,4000,$2,now()-interval '1 day'),($3,3000,$2,now())", [sparse,quote,other]);
+    await db.query("insert into price_history(watch_rule_id,price,result) select $1,5000,$2 from generate_series(1,105)",[busy,quote]);
+    await asUser(alice);
+    const rows = (await db.query<{watch_rule_id:string;in_history:boolean}>('select * from dashboard_price_history()')).rows;
+    assert.equal(rows.filter(r=>r.in_history).length, 100);
+    assert.ok(rows.some(r=>r.watch_rule_id===sparse && !r.in_history));
+    assert.ok(rows.every(r=>r.watch_rule_id!==other));
+    const filtered = (await db.query<{watch_rule_id:string;in_history:boolean}>('select * from dashboard_price_history($1)',[sparse])).rows;
+    assert.equal(filtered.filter(r=>r.in_history).length,1);
+    assert.ok(filtered.some(r=>r.watch_rule_id===busy && !r.in_history));
+    await db.query("update watch_rules set airline='MM' where id=$1",[sparse]);
+    assert.ok(!(await db.query('select id from dashboard_price_history() where watch_rule_id=$1',[sparse])).rows.length);
+    await asUser(bob);
+    assert.ok(!(await db.query('select id from dashboard_price_history($1) where watch_rule_id=$1',[sparse])).rows.length);
+  } finally { await db.close(); }
+});
+
 test('cloud-check jobs keep ownership, run claims, expiry and quota data private from browser writes', async () => {
   const { db,alice,bob,unverified,rules,service,asUser,reserve } = await database();
   try {

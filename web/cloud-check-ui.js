@@ -54,14 +54,17 @@ export function isRuleScheduled(rule, status, today) {
   return schedulePresentation(status).mode === 'enabled' && !!rule && !checkUnavailableReason(rule, today);
 }
 
-export function savedRuleMessage(rule, status, today) {
+export function savedRuleMessage(rule, status, today, email = '') {
   if (!rule.enabled) return '行程已儲存並停用；不會開始新的每日查價，已執行中的查詢仍會繼續。';
   const unavailable = checkUnavailableReason(rule, today);
   if (unavailable) return `行程已儲存。${unavailable}`;
   if (isRuleScheduled(rule, status, today)) {
-    if (status.homeOnline) return '行程已儲存，家用電腦會依序查價。';
-    const { first, lastEnd } = roundTimes(normalizeScheduleStatus(status));
-    return `行程已儲存並啟用，從下一輪安排雲端查價；${lastEnd} 後新增從隔天 ${first} 開始。儲存不會立即寄信，也可按「立即查價」。`;
+    const trip = rule.origin && rule.destination ? ' ' + rule.origin + ' → ' + rule.destination : '這條行程';
+    const [local, domain] = email.split('@');
+    const inbox = local && domain ? local[0] + '•••@' + domain : '已驗證的信箱';
+    const hasAlert = rule.target_price != null || rule.notify_new_low || rule.drop_amount || rule.drop_percent;
+    const next = hasAlert ? '符合條件時會通知 ' + inbox + '。' : '目前只記錄票價，可在編輯行程時設定通知條件。';
+    return '已開始追蹤' + trip + '。' + next + '可以關閉網頁。';
   }
   return `行程已儲存。${schedulePresentation(status).title}；儲存不會立即查價或寄信。`;
 }
@@ -133,13 +136,17 @@ export function jobPresentation(job, now = Date.now(), { rule, schedule } = {}) 
   if (job.status !== 'succeeded') return { tone: 'error', title: '這次查價未完成', detail: cloudErrorMessage(job.error_code || job.status) };
   const price = Number(job.total_price);
   const title = Number.isFinite(price) && price > 0 ? `參考含稅總價 NT$ ${price.toLocaleString('zh-TW')}` : '查價完成';
-  const detail = job.email_status === 'accepted'
-    ? '通知已交給寄信服務。請查看收件匣與垃圾郵件；此狀態不代表已送達。'
-    : job.email_status === 'preview'
-      ? '查價完成；通知目前是預覽模式，沒有寄出郵件。'
-      : job.email_status === 'not-triggered'
-        ? '未觸發這次通知條件，沒有寄出郵件。'
-        : '請查看票價紀錄與通知狀態。';
+  let detail;
+  if (job.email_status === 'preview') detail = '目前是預覽模式，沒有寄出郵件。';
+  else if (job.notification_reason === 'duplicate-sent') detail = '過去 24 小時已通知過相同價格，本次略過重複通知。';
+  else if (job.notification_reason === 'duplicate-pending') detail = job.email_status === 'accepted'
+    ? '相同價格已有通知，本輪寄信服務已接受郵件。' : '相同價格已有待處理通知，本次未重複建立。';
+  else if (job.notification_reason === 'no-alert') detail = job.email_status === 'accepted'
+    ? '本次票價未達通知條件。本輪另有先前的通知已交給寄信服務。' : '本次票價未達設定的通知條件。';
+  else if (job.email_status === 'accepted') detail = '通知已交給寄信服務，這不代表已送達收件匣。';
+  else if (job.notification_reason === 'queued') detail = '已建立價格通知，尚未確認寄信服務接受。';
+  else if (job.email_status === 'not-triggered') detail = '這次沒有寄出新通知。';
+  else detail = '請查看票價紀錄與通知狀態。';
   // A job has no carrier snapshot. After editing a rule, keep its earlier result clearly historical.
   const editedSinceCheck = Date.parse(rule?.updated_at) > Date.parse(job.started_at || job.created_at);
   return { tone: 'success', title: editedSinceCheck ? '先前查價 · ' + title : title,

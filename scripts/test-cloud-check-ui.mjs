@@ -47,7 +47,7 @@ test('the UI retains the server-selected attempts per rule without inferring fre
 test('home, offline and paused routing each show the relevant schedule', () => {
   const online = { ...schedule, homeOnline:true };
   assert.match(schedulePresentation(online).title,/家用電腦/);
-  assert.match(savedRuleMessage(rule,online,'2026-10-18'),/家用電腦/);
+  assert.match(savedRuleMessage(rule,online,'2026-10-18'),/已開始追蹤/);
   assert.match(schedulePresentation({ ...online,homeOnline:false }).title,/雲端備援/);
   assert.equal(schedulePresentation({ ...online,sourcePaused:true }).mode,'paused');
   assert.match(jobPresentation({ ...activeJob,executor:'home' },now).title,/家用電腦/);
@@ -59,7 +59,7 @@ test('six rounds show every start time, the cutoff for same-day scheduling and t
   assert.match(view.detail, /每天 08:00、11:00、14:00、17:00、20:00、23:00 各一輪/);
   assert.match(view.detail, /23:20 後新增從隔天 08:00 開始/);
   assert.match(view.detail, /自動每日最多 30 次、額外手動 2 次，近 31 天合計最多 992 次/);
-  assert.match(savedRuleMessage(rule, schedule, '2026-10-18'), /23:20 後新增從隔天 08:00 開始/);
+  assert.match(savedRuleMessage({ ...rule, target_price: 6500 }, schedule, '2026-10-18', 'family@example.com'), /通知 f•••@example.com。可以關閉網頁/);
   assert.match(jobPresentation(null, now, { rule, schedule }).detail, /每天 08:00、11:00、14:00、17:00、20:00、23:00（台灣時間）/);
 });
 
@@ -154,4 +154,13 @@ test('only a Google Flights quote can link to the exact public Google host and f
     assert.equal(trustedGoogleBookingUrl({ ...quote, bookingUrl }), null, bookingUrl);
   }
   assert.equal(trustedGoogleBookingUrl({ ...quote, provider: 'tigerair' }), null);
+});
+
+test('mail feedback distinguishes suppression from an unmatched or historical result', () => {
+  const report = reason => jobPresentation({status:'succeeded', email_status:'not-triggered', notification_reason:reason}).detail;
+  assert.match(report('duplicate-sent'), /24 小時已通知/);
+  assert.match(report('duplicate-pending'), /待處理/);
+  assert.match(report('no-alert'), /未達設定/);
+  assert.doesNotMatch(report(null), /未達|未觸發/);
+  assert.doesNotMatch(savedRuleMessage(rule, {...schedule,sourcePaused:true}, '2026-10-18'), /已開始追蹤/);
 });

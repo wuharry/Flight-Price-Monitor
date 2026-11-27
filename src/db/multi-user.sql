@@ -57,5 +57,36 @@ returns text language sql security definer set search_path = public as $$
 $$;
 revoke all on function public.monitor_recipient(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.monitor_recipient(uuid, uuid) to service_role;
+
+-- One dashboard read serves both the visible history and the latest comparable quote
+-- for each owned rule, even when a busy route fills all 100 history rows.
+create index if not exists price_history_rule_time on public.price_history(watch_rule_id, checked_at desc, id desc);
+create or replace function public.dashboard_price_history(p_rule_id uuid default null)
+returns table(id uuid, watch_rule_id uuid, price numeric, currency varchar, checked_at timestamptz,
+  result jsonb, in_history boolean)
+language sql stable security invoker set search_path=public as $$
+  with recent as materialized (
+    select h.id from public.price_history h
+    where p_rule_id is null or h.watch_rule_id=p_rule_id
+    order by h.checked_at desc,h.id desc limit 100
+  ), latest as (
+    select sample.id from public.watch_rules r
+    cross join lateral (
+      select h.id from public.price_history h where h.watch_rule_id=r.id and h.currency=r.currency
+        and h.result->>'provider'=r.provider and coalesce(h.result->>'airline','IT')=r.airline
+        and h.result->>'origin'=r.origin and h.result->>'destination'=r.destination
+        and h.result->>'departureDate'=r.departure_date::text
+        and (h.result->>'returnDate') is not distinct from r.return_date::text
+        and h.result->>'adults'=r.adults::text
+      order by h.checked_at desc,h.id desc limit 1
+    ) sample where r.user_id=(select auth.uid())
+  )
+  select h.id,h.watch_rule_id,h.price,h.currency,h.checked_at,h.result,recent.id is not null
+  from (select id from recent union select id from latest) chosen
+  join public.price_history h on h.id=chosen.id left join recent on recent.id=chosen.id
+  order by h.checked_at desc,h.id desc;
+$$;
+revoke all on function public.dashboard_price_history(uuid) from public,anon,authenticated;
+grant execute on function public.dashboard_price_history(uuid) to authenticated;
 commit;
 notify pgrst, 'reload schema';

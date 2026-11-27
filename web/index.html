@@ -137,7 +137,8 @@
 
       <div class="manual-mode-banner" role="note">
         <strong id="schedule-title">每日自動查價狀態未知</strong>
-        <p id="schedule-detail">登入後正在確認排程狀態；尚未確認啟用前，請勿視為已安排每日查價。</p>
+        <p id="schedule-message"></p>
+        <details><summary>查價詳情</summary><p id="schedule-detail"></p></details>
       </div>
 
       <div class="stats">
@@ -344,15 +345,22 @@
         </section>
       </div>
 
+      <section id="comparison" class="card history-card" hidden aria-labelledby="comparison-title">
+        <h2 id="comparison-title">同一趟旅行，各家多少錢？</h2>
+        <p class="muted small">各家最近一次含稅參考價，行李與選位以訂票頁為準。</p>
+        <div id="comparison-groups"></div>
+      </section>
+
       <!-- History Section -->
       <section class="card history-card">
         <div class="card-top-bar">
           <div>
-            <h2 id="history-title">最近票價</h2>
+            <h2 id="history-title" tabindex="-1">最近票價</h2>
             <p class="muted small" id="history-subtitle">最多顯示最近 100 筆。點選上方追蹤航線的「票價紀錄」可單獨檢視該航線趨勢。</p>
           </div>
           <button id="clear-history-filter" type="button" class="secondary small" hidden>顯示全部航線紀錄</button>
         </div>
+        <p id="history-insight" class="quote-insight" hidden></p>
         <div class="table-wrap">
           <table>
             <thead>

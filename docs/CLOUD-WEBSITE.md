@@ -2,6 +2,8 @@
 
 網站沿用 GitHub Pages 與 Supabase。設定家用 Docker 後，家機會優先查 Google Flights，每條行程最快每小時一次。家機正常時，私人 Apify Actor 每天最多抽查一筆；家機離線時，Apify 按下列六輪排程接手。使用者可隨時關閉網頁。設定見 [家用 Docker 與雲端備援](../README.md#家用-docker-與雲端備援)。
 
+升級家庭查價介面時，依序套用 `src/db/schema.sql`、`src/db/multi-user.sql` 和 `src/db/cloud-check.sql`。原有報價可直接用於行程卡與比價；新查價會記錄通知是否重複。
+
 ## 使用方式
 
 1. 用原本已驗證的 Email 與網站密碼登入。

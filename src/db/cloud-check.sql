@@ -19,6 +19,8 @@ create table if not exists public.cloud_check_jobs (
   error_code text check (error_code ~ '^[a-z][a-z0-9_-]{0,63}$'),
   email_status text check (email_status in ('accepted', 'preview', 'not-triggered'))
 );
+alter table public.cloud_check_jobs add column if not exists notification_reason text
+  check (notification_reason in ('no-alert','duplicate-sent','duplicate-pending','queued'));
 -- Existing reservations remain manual; attempts never disappear when their rule does.
 alter table public.cloud_check_jobs add column if not exists trigger_source text not null default 'manual';
 do $$ begin
@@ -241,9 +243,11 @@ end;
 $$;
 create or replace function public.record_claimed_price_check(p_job_id uuid,p_run_id text,p_user_id uuid,p_history jsonb,p_alert jsonb)
 returns void language plpgsql security definer set search_path=public as $$
+declare reason text;
 begin
   perform public.assert_check_job(p_job_id,p_run_id,(p_history->>'watchRuleId')::uuid,p_user_id);
-  perform public.record_price_check(p_history,p_alert);
+  reason := public.store_price_check(p_history,p_alert);
+  update public.cloud_check_jobs set notification_reason=reason where id=p_job_id;
 end;
 $$;
 create or replace function public.claimed_monitor_recipient(p_job_id uuid,p_run_id text,p_rule uuid,p_owner uuid)
